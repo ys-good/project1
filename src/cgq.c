@@ -88,4 +88,3 @@ int cgq_distance(void)
     int value = (res[0] << 8) | res[1];
     return value;
 }
-
