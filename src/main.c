@@ -14,15 +14,24 @@
 
 #define PLANT_W 80
 #define PLANT_H 80
+#define PEA_CARD_IMAGE "kapian_wandou.bmp"
+#define PEA_CARD_DISABLED_IMAGE "kapian_wandou2.bmp"
 #define TAP_TOLERANCE 15  // 允许手指轻点时有少量偏移，单位为屏幕像素
 
 // 草坪九个格子的左右边界，使用 800×480 显示屏坐标
 const int grass_x[10] = {32, 120, 190, 280, 360, 435, 524, 594, 680, 780};
 int grass[9] = {0};    // 0 空地，正数为植物剩余血量
 int sun_num = 100;     // 当前阳光数量
+GameTimer pea_cd = {0}; // 豌豆射手卡片冷却，开局可直接种植
 struct event sun_tap = {OTH, -1, -1};  // 主线程提交轻点，显示线程处理一次
 int func_flag = 1;     // 1 运行，0 退出
 pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+
+// 显示和种植共用同一判断，调用时持有 lock。
+int pea_card_ready(uint64_t now)
+{
+    return sun_num >= PEA_SHOOTER_SUNCOST && timer_remaining(&pea_cd, now) == 0;
+}
 
 // 显示线程独占画布和 LCD，主线程只更新共享数据。
 void *display_task(void *arg)
@@ -30,6 +39,7 @@ void *display_task(void *arg)
     (void)arg;
     int drawn[9] = {0};
     int last_sun = -1;
+    int last_card_ready = -1;
 
     buffer_enable();
     if(zombie_init() != 0)
@@ -54,14 +64,15 @@ void *display_task(void *arg)
         // 僵尸会扣减植物血量，和触摸线程种植时使用同一把锁。
         int zombie_changed = zombie_update(now, grass, grass_x, 9, PLANT_W);
         int sun = sun_num;
+        int card_ready = pea_card_ready(now);
         for(int i = 0; i < 9; i++)
             state[i] = grass[i] > 0;
         pthread_mutex_unlock(&lock);
 
         if(sun < 0) sun = 0;
         if(sun > 999) sun = 999;
-        int rebuild = (last_sun < 0);
-        int base_changed = (sun != last_sun);
+        int rebuild = (card_ready != last_card_ready);
+        int base_changed = rebuild || sun != last_sun;
         for(int i = 0; i < 9; i++)
         {
             if(state[i] != drawn[i])
@@ -72,11 +83,20 @@ void *display_task(void *arg)
 
         if(base_changed || zombie_changed || result != SUN_UNCHANGED)
         {
-            // 首帧或有植物被吃掉时重建底图，避免已消失的植物留在缓存里。
+            // 首帧、卡片切换或植物消失时重建底图，避免透明区域留下旧图。
             if(rebuild)
             {
                 display_bmp(0, 0, "background1.bmp");
-                display_bmp_white(85, 2, "kapian_wandou.bmp");
+                char *card_image = PEA_CARD_IMAGE;
+                if(!card_ready)
+                {
+                    if(access(PEA_CARD_DISABLED_IMAGE, R_OK) == 0)
+                        card_image = PEA_CARD_DISABLED_IMAGE;
+                    else
+                        perror(PEA_CARD_DISABLED_IMAGE);
+                }
+                display_bmp_white(85, 2, card_image);
+                last_card_ready = card_ready;
             }
             else
                 buffer_clear();
@@ -177,11 +197,13 @@ int main(void)
                 continue;
 
             pthread_mutex_lock(&lock);
-            // 种植和扣费一起完成，显示线程会在同一帧更新植物和余额。
-            if(grass[i] == 0 && sun_num >= PEA_SHOOTER_SUNCOST)
+            uint64_t now = get_time_ms();
+            // 只有成功种植才扣除阳光并启动卡片冷却。
+            if(grass[i] == 0 && pea_card_ready(now))
             {
                 grass[i] = PEA_SHOOTER_HP;
                 sun_num -= PEA_SHOOTER_SUNCOST;
+                timer_start(&pea_cd, now, PEA_CARD_RECHARGE_CD);
             }
             pthread_mutex_unlock(&lock);
             break;
