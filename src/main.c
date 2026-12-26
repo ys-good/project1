@@ -3,10 +3,12 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include "game_config.h"
+#include "game_strategy.h"
 #include "game_timer.h"
 #include "lcd.h"
 #include "event.h"
 #include "sun.h"
+#include "zombie.h"
 #include "touch_convert.h"
 #include "start_menu.h"
 
@@ -16,7 +18,7 @@
 
 // 草坪九个格子的左右边界，使用 800×480 显示屏坐标
 const int grass_x[10] = {32, 120, 190, 280, 360, 435, 524, 594, 680, 780};
-int grass[9] = {0};    // 0 空地，1 已种植
+int grass[9] = {0};    // 0 空地，正数为植物剩余血量
 int sun_num = 100;     // 当前阳光数量
 struct event sun_tap = {OTH, -1, -1};  // 主线程提交轻点，显示线程处理一次
 int func_flag = 1;     // 1 运行，0 退出
@@ -30,9 +32,8 @@ void *display_task(void *arg)
     int last_sun = -1;
 
     buffer_enable();
-    display_bmp(0, 0, "background1.bmp");
-    display_bmp_white(85, 2, "kapian_wandou.bmp");
-    buffer_save();
+    if(zombie_init() != 0)
+        fprintf(stderr, "僵尸素材加载失败，本局不生成僵尸\n");
     sun_init();
 
     while(1)
@@ -41,53 +42,67 @@ void *display_task(void *arg)
         pthread_mutex_lock(&lock);
         int running = func_flag;
         uint64_t now = get_time_ms();
-        int collected = 0;
-        // 先按当前画面判断是否点中，再更新下落位置。
+        // 先按当前画面判断是否点中，再更新阳光位置。
         if(sun_tap.x >= 0)
         {
-            collected = sun_collect(sun_tap.x, sun_tap.y, now);
-            sun_num += collected;
+            sun_collect(sun_tap.x, sun_tap.y, now);
             sun_tap.x = -1;
         }
+        SunUpdateResult result = sun_update(now);
+        if(result == SUN_COLLECTED)
+            sun_num += GAME_SUN_VALUE;
+        // 僵尸会扣减植物血量，和触摸线程种植时使用同一把锁。
+        int zombie_changed = zombie_update(now, grass, grass_x, 9, PLANT_W);
         int sun = sun_num;
         for(int i = 0; i < 9; i++)
-            state[i] = grass[i];
+            state[i] = grass[i] > 0;
         pthread_mutex_unlock(&lock);
 
         if(sun < 0) sun = 0;
         if(sun > 999) sun = 999;
+        int rebuild = (last_sun < 0);
         int base_changed = (sun != last_sun);
         for(int i = 0; i < 9; i++)
-            if(state[i] && !drawn[i])
-                base_changed = 1;
-
-        int sun_changed = sun_update(now);
-        if(base_changed || sun_changed || collected)
         {
-            // 恢复底图，擦掉上一帧的阳光。
-            buffer_clear();
-            if(sun != last_sun)
+            if(state[i] != drawn[i])
+                base_changed = 1;
+            if(drawn[i] && !state[i])
+                rebuild = 1;
+        }
+
+        if(base_changed || zombie_changed || result != SUN_UNCHANGED)
+        {
+            // 首帧或有植物被吃掉时重建底图，避免已消失的植物留在缓存里。
+            if(rebuild)
+            {
+                display_bmp(0, 0, "background1.bmp");
+                display_bmp_white(85, 2, "kapian_wandou.bmp");
+            }
+            else
+                buffer_clear();
+
+            if(rebuild || sun != last_sun)
             {
                 display_square(20, 75, 3 * W, H, 0xE8E4A7);
                 display_num_3(20, 75, sun, 0x000000);
                 last_sun = sun;
             }
-
-
-            //卡片拖拽
             for(int i = 0; i < 9; i++)
             {
-                if(!state[i] || drawn[i])
+                if(!rebuild && state[i] == drawn[i])
+                    continue;
+                drawn[i] = state[i];
+                if(!state[i])
                     continue;
 
                 int x = (grass_x[i] + grass_x[i+1]) / 2;
                 int y = (212 + 298) / 2;
                 display_bmp_white(x - PLANT_W/2, y - PLANT_H/2, "wandou1.bmp");
-                drawn[i] = 1;
             }
-            // 落下的阳光只画在当前帧，不能保存到底图里。
+            // 僵尸和阳光只画在当前帧，阳光始终在最上层。
             if(base_changed)
                 buffer_save();
+            zombie_draw();
             sun_draw();
             buffer_show();
         }
@@ -129,7 +144,7 @@ int main(void)
         goto END;
     }
 
-
+    // 4、轻点收集阳光，从卡片拖到草坪种植植物
     while(1)
     {
         struct event p1, p2;
@@ -163,7 +178,7 @@ int main(void)
 
             pthread_mutex_lock(&lock);
             if(grass[i] == 0)
-                grass[i] = 1;
+                grass[i] = PEA_SHOOTER_HP;
             pthread_mutex_unlock(&lock);
             break;
         }

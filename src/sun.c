@@ -11,6 +11,9 @@
 #define SUN_START_Y 100
 #define SUN_MIN_Y 200
 #define SUN_MAX_Y 350
+// 左上角阳光计数器上方的图标中心，单位为像素。
+#define SUN_COLLECT_CENTER_X 44
+#define SUN_COLLECT_CENTER_Y 38
 
 static Sun sun;
 static GameTimer spawn_timer;
@@ -80,42 +83,80 @@ static void sun_remove(uint64_t now)
     timer_start(&spawn_timer, now, GAME_SUN_SPAWN_INTERVAL_MS);
 }
 
-int sun_collect(int x, int y, uint64_t now)
+void sun_collect(int x, int y, uint64_t now)
 {
-    if(sun.state == SUN_NONE || now < sun.born_time ||
-       now - sun.born_time >= GAME_SUN_LIFETIME_MS)
-        return 0;
+    if(sun.state != SUN_FALLING && sun.state != SUN_STAY)
+        return;
+    if(now < sun.born_time || now - sun.born_time >= GAME_SUN_LIFETIME_MS)
+        return;
 
     if(x < sun.x || x >= sun.x + sun_width ||
        y < sun.y || y >= sun.y + sun_height)
-        return 0;
+        return;
 
-    sun_remove(now);
-    return GAME_SUN_VALUE;
+    sun.start_x = sun.x;
+    sun.start_y = sun.y;
+    sun.collect_time = now;
+    sun.state = SUN_COLLECTING;
 }
 
-int sun_update(uint64_t now)
+static SunUpdateResult sun_fly(uint64_t now)
+{
+    if(now < sun.collect_time)
+        return SUN_UNCHANGED;
+
+    uint64_t elapsed = now - sun.collect_time;
+    uint64_t duration = GAME_SUN_COLLECT_DURATION_MS;
+    if(elapsed >= duration)
+    {
+        sun_remove(now);
+        return SUN_COLLECTED;
+    }
+
+    int target_x = SUN_COLLECT_CENTER_X - sun_width / 2;
+    int target_y = SUN_COLLECT_CENTER_Y - sun_height / 2;
+    if(target_x < 0) target_x = 0;
+    if(target_y < 0) target_y = 0;
+
+    // 剩余距离与剩余时间的平方成正比，先快后慢，逐渐靠近图标。
+    uint64_t remaining = duration - elapsed;
+    uint64_t weight = remaining * remaining;
+    uint64_t total = duration * duration;
+    int x = target_x + (int)((sun.start_x - target_x) * weight / total);
+    int y = target_y + (int)((sun.start_y - target_y) * weight / total);
+    if(x == sun.x && y == sun.y)
+        return SUN_UNCHANGED;
+    sun.x = x;
+    sun.y = y;
+    return SUN_CHANGED;
+}
+
+SunUpdateResult sun_update(uint64_t now)
 {
     if(sun.state == SUN_NONE)
     {
         if(!timer_check(&spawn_timer, now))
-            return 0;
+            return SUN_UNCHANGED;
         sun_create(now);
-        return 1;
+        return SUN_CHANGED;
     }
 
+    // 已点中的阳光即使超过自然存活时间，也要完成飞行并结算。
+    if(sun.state == SUN_COLLECTING)
+        return sun_fly(now);
+
     if(now < sun.born_time)
-        return 0;
+        return SUN_UNCHANGED;
 
     uint64_t elapsed = now - sun.born_time;
     // 存活时间包含下落和停留。消失后再开始等待下一次生成。
     if(elapsed >= GAME_SUN_LIFETIME_MS)
     {
         sun_remove(now);
-        return 1;
+        return SUN_CHANGED;
     }
     if(sun.state == SUN_STAY)
-        return 0;
+        return SUN_UNCHANGED;
 
     // 按已过去的完整时间段计算位移，绘制慢一帧也不会累积延迟。
     elapsed -= elapsed % GAME_SUN_FALL_INTERVAL_MS;
@@ -124,14 +165,14 @@ int sun_update(uint64_t now)
     {
         sun.y = sun.target_y;
         sun.state = SUN_STAY;
-        return 1;
+        return SUN_CHANGED;
     }
 
     int y = SUN_START_Y + (int)distance;
     if(y == sun.y)
-        return 0;
+        return SUN_UNCHANGED;
     sun.y = y;
-    return 1;
+    return SUN_CHANGED;
 }
 
 void sun_draw(void)
