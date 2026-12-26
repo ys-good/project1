@@ -41,12 +41,11 @@ static void *display_task(void *arg)
                 pthread_mutex_lock(&lock);
                 int running = func_flag;
                 int sun = sun_num;
-                //显示种植植物
                 for(int i = 0; i < 9; i++)
                     state[i] = grass[i];
                 pthread_mutex_unlock(&lock);
 
-                // 只限制三位数的显示范围，不改变实际阳光数量
+                // 显示阳光值，只限制三位数的显示范围，不改变实际阳光数量
                 if(sun < 0) sun = 0;
                 if(sun > 999) sun = 999;
                 if(sun != last_sun)
@@ -57,6 +56,7 @@ static void *display_task(void *arg)
                     last_sun = sun;
                 }
 
+                // 显示种植的植物
                 for(int i = 0; i < 9; i++)
                 {
                     if(state[i] == 0 || drawn[i])
