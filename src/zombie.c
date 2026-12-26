@@ -406,6 +406,101 @@ int zombie_update(uint64_t now, int *plant_hp, const int *cell_x,
     return changed;
 }
 
+int zombie_has_ahead(int x)
+{
+    int i;
+
+    if(!zombie_ready)
+        return 0;
+
+    for(i = 0; i < (int)GAME_ZOMBIE_TOTAL_COUNT; i++)
+    {
+        if(zombies[i].active && zombies[i].x > x)
+            return 1;
+    }
+    return 0;
+}
+
+int zombie_hit_by_pea(int left, int right, int damage)
+{
+    int i;
+    int best = -1;
+    int best_x = 0;
+    int walk_width;
+    Zombie *zombie;
+
+    if(!zombie_ready)
+        return 0;
+
+    walk_width = walk_frames[0].width;
+
+    /* 豌豆从左向右飞，命中范围内最靠左的僵尸最先被撞到。 */
+    for(i = 0; i < (int)GAME_ZOMBIE_TOTAL_COUNT; i++)
+    {
+        int body_left;
+        int body_right;
+
+        if(!zombies[i].active)
+            continue;
+
+        body_left = zombies[i].x - walk_width;
+        body_right = zombies[i].x;
+        if(body_right > left && body_left < right &&
+           (best < 0 || zombies[i].x < best_x))
+        {
+            best = i;
+            best_x = zombies[i].x;
+        }
+    }
+
+    if(best < 0)
+        return 0;
+
+    zombie = &zombies[best];
+    zombie->hp -= damage;
+    if(zombie->hp <= 0)
+    {
+        zombie->hp = 0;
+        zombie->active = 0;
+        stop_eating(zombie);
+    }
+    return 1;
+}
+
+int zombie_any_passed(int left_x)
+{
+    int i;
+    int walk_width;
+
+    if(!zombie_ready)
+        return 0;
+
+    walk_width = walk_frames[0].width;
+    for(i = 0; i < (int)GAME_ZOMBIE_TOTAL_COUNT; i++)
+    {
+        if(zombies[i].active &&
+           zombies[i].x - walk_width < left_x)
+            return 1;
+    }
+    return 0;
+}
+
+int zombie_all_dead(void)
+{
+    int i;
+
+    if(!zombie_ready ||
+       zombie_spawn_count < (int)GAME_ZOMBIE_TOTAL_COUNT)
+        return 0;
+
+    for(i = 0; i < (int)GAME_ZOMBIE_TOTAL_COUNT; i++)
+    {
+        if(zombies[i].active)
+            return 0;
+    }
+    return 1;
+}
+
 void zombie_draw(void)
 {
     int i;

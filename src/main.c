@@ -1,6 +1,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 #include "game_config.h"
 #include "game_strategy.h"
@@ -9,51 +10,33 @@
 #include "event.h"
 #include "sun.h"
 #include "zombie.h"
+#include "pea.h"
+#include "game_result.h"
 #include "touch_convert.h"
 #include "start_menu.h"
-#include "zombie.h"
+#include "pwm.h"
 
 #define PLANT_W 80
 #define PLANT_H 80
+#define PEA_CARD_IMAGE "kapian_wandou.bmp"
+#define PEA_CARD_DISABLED_IMAGE "kapian_wandou2.bmp"
 #define TAP_TOLERANCE 15  // 允许手指轻点时有少量偏移，单位为屏幕像素
 
 // 草坪九个格子的左右边界，使用 800×480 显示屏坐标
 const int grass_x[10] = {32, 120, 190, 280, 360, 435, 524, 594, 680, 780};
-int grass[9] = {0};    // 0 空地，1 已种植
-int sun_num = 100;     // 当前阳光数量
+int grass[9] = {0};    // 0 空地，正数为植物当前耐久
+int sun_num = GAME_START_SUN;     // 当前阳光数量
+GameTimer pea_cd = {0};           // 豌豆射手卡片冷却，开局可直接种植
 struct event sun_tap = {OTH, -1, -1};  // 主线程提交轻点，显示线程处理一次
-int func_flag = 1;      // 1 运行，0 退出
+int func_flag = 1;     // 1 运行，0 退出
+GameResult game_state = GAME_RESULT_RUNNING;  // 当前对局状态，结束时由显示线程写入
 pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
-// 在格子 cell 中央画出豌豆射手。只由显示线程调用。
-static void draw_plant_image(int cell)
+// 显示和种植共用同一判断，调用时必须已经持有 lock。
+int pea_card_ready(uint64_t now)
 {
-    int x = (grass_x[cell] + grass_x[cell + 1]) / 2;
-    int y = (212 + 298) / 2;
-    display_bmp_white(x - PLANT_W / 2, y - PLANT_H / 2, "wandou1.bmp");
-}
-
-// 画顶部的阳光数量。该区域属于静态底图的一部分。
-static void draw_sun_value(int sun)
-{
-    display_square(20, 75, 3 * W, H, 0xE8E4A7);
-    display_num_3(20, 75, sun, 0x000000);
-}
-
-// 植物死亡后，底图里仍然留着旧植物，必须从背景重新合成一张底图。
-static void rebuild_base_layer(const int state[9], int sun)
-{
-    int i;
-
-    display_bmp(0, 0, "background1.bmp");
-    display_bmp_white(85, 2, "kapian_wandou.bmp");
-    draw_sun_value(sun);
-
-    for(i = 0; i < 9; i++)
-    {
-        if(state[i] > 0)
-            draw_plant_image(i);
-    }
+    return sun_num >= PEA_SHOOTER_SUNCOST &&
+           timer_remaining(&pea_cd, now) == 0;
 }
 
 // 显示线程独占画布和 LCD，主线程只更新共享数据。
@@ -62,70 +45,143 @@ void *display_task(void *arg)
     (void)arg;
     int drawn[9] = {0};
     int last_sun = -1;
+    int last_card_ready = -1;
 
     buffer_enable();
     if(zombie_init() != 0)
         fprintf(stderr, "僵尸素材加载失败，本局不生成僵尸\n");
+    if(pea_init() != 0)
+        fprintf(stderr, "子弹素材加载失败，本局无法发射\n");
     sun_init();
-    if(zombie_init() != 0)
-        fprintf(stderr, "僵尸素材加载失败\n");
 
     while(1)
     {
         int state[9];
-        int collected = 0;
+        GameResult outcome = GAME_RESULT_RUNNING;
         int zombie_changed = 0;
+        int pea_changed = 0;
+        int card_ready = 0;
+        SunUpdateResult sun_result;
+        int running;
 
         pthread_mutex_lock(&lock);
-        int running = func_flag;
+        running = func_flag;
         uint64_t now = get_time_ms();
-        int collected = 0;
-        // 先按当前画面判断是否点中，再更新下落位置。
+
+        // 先按当前画面判断阳光是否被点中，再更新阳光位置。
         if(sun_tap.x >= 0)
         {
             sun_collect(sun_tap.x, sun_tap.y, now);
             sun_tap.x = -1;
         }
+        sun_result = sun_update(now);
+        if(sun_result == SUN_COLLECTED)
+            sun_num += GAME_SUN_VALUE;
+
+        // 僵尸和植物的耐久共用一把锁，主线程种植时会等待这一帧结束。
+        zombie_changed = zombie_update(now, grass, grass_x, 9, PLANT_W);
+
+        // 僵尸前缘越过草坪左边界就先判失败；只有未失败时才让豌豆继续攻击。
+        outcome = game_result_check(grass_x[0]);
+        if(outcome == GAME_RESULT_RUNNING)
+        {
+            pea_changed = pea_update(now, grass, grass_x, 9, PLANT_W);
+            // 最后一只僵尸被豌豆打死时，这里返回成功。
+            outcome = game_result_check(grass_x[0]);
+        }
+
+        if(outcome != GAME_RESULT_RUNNING)
+            game_state = outcome;
+
         int sun = sun_num;
+        card_ready = pea_card_ready(now);
         for(int i = 0; i < 9; i++)
-            state[i] = grass[i];
+            state[i] = grass[i] > 0;
         pthread_mutex_unlock(&lock);
+
+        if(outcome != GAME_RESULT_RUNNING)
+        {
+            // 结果图由显示线程绘制，蜂鸣器也由这里按成功/失败节奏播放。
+            game_result_show(outcome);
+
+            // 等待主线程收到“点击任意位置”，然后结束本局显示线程。
+            while(1)
+            {
+                int result_running;
+                pthread_mutex_lock(&lock);
+                result_running = func_flag;
+                pthread_mutex_unlock(&lock);
+                if(!result_running)
+                    break;
+                usleep(GAME_LOOP_SLEEP_US);
+            }
+            break;
+        }
 
         if(sun < 0) sun = 0;
         if(sun > 999) sun = 999;
-        int base_changed = (sun != last_sun);
-        int plant_removed = 0;
-        for(int i = 0; i < 9; i++)
-            if(state[i] && !drawn[i])
-                base_changed = 1;
 
-        int sun_changed = sun_update(now);
-        if(base_changed || sun_changed || collected)
+        // 首帧、阳光变化、卡片状态、植物增减都需要更新静态底图。
+        int rebuild = (card_ready != last_card_ready) || (last_sun < 0);
+        int base_changed = rebuild || (sun != last_sun);
+        for(int i = 0; i < 9; i++)
         {
-            // 恢复底图，擦掉上一帧的阳光。
-            buffer_clear();
-            if(sun != last_sun)
+            if(state[i] != drawn[i])
+                base_changed = 1;
+            if(drawn[i] && !state[i])
+                rebuild = 1;  // 旧植物已消失，底图里还留着它，必须重建
+        }
+
+        if(base_changed || zombie_changed || pea_changed ||
+           sun_result != SUN_UNCHANGED)
+        {
+            if(rebuild)
+            {
+                char *card_image = PEA_CARD_IMAGE;
+
+                display_bmp(0, 0, "background1.bmp");
+
+                if(!card_ready)
+                {
+                    if(access(PEA_CARD_DISABLED_IMAGE, R_OK) == 0)
+                        card_image = PEA_CARD_DISABLED_IMAGE;
+                    else
+                        perror(PEA_CARD_DISABLED_IMAGE);
+                }
+
+                display_bmp_white(85, 2, card_image);
+                last_card_ready = card_ready;
+            }
+            else
+                buffer_clear();
+
+            if(rebuild || sun != last_sun)
             {
                 display_square(20, 75, 3 * W, H, 0xE8E4A7);
                 display_num_3(20, 75, sun, 0x000000);
                 last_sun = sun;
             }
 
-
-            //卡片拖拽
             for(int i = 0; i < 9; i++)
             {
-                if(!state[i] || drawn[i])
+                if(!rebuild && state[i] == drawn[i])
+                    continue;
+                drawn[i] = state[i];
+                if(!state[i])
                     continue;
 
                 int x = (grass_x[i] + grass_x[i+1]) / 2;
                 int y = (212 + 298) / 2;
-                display_bmp_white(x - PLANT_W/2, y - PLANT_H/2, "wandou1.bmp");
-                drawn[i] = 1;
+                display_bmp_white(x - PLANT_W/2, y - PLANT_H/2,
+                                  "wandou1.bmp");
             }
-            // 落下的阳光只画在当前帧，不能保存到底图里。
+
             if(base_changed)
                 buffer_save();
+
+            // 僵尸、子弹和阳光都只画在当前帧，不保存到底图里。
+            zombie_draw();
+            pea_draw();
             sun_draw();
             buffer_show();
         }
@@ -141,6 +197,9 @@ void *display_task(void *arg)
 
 int main(void)
 {
+    int pwm_ok = 0;
+    pthread_t t1;
+
     // 1、初始化显示屏和触摸屏
     if(lcd_init() == -1)
         return -1;
@@ -150,71 +209,121 @@ int main(void)
         return -1;
     }
 
-    // 2、显示开始界面，等待玩家点击“开始冒险模式”
-    //    其他区域会显示引导页；触摸读取失败则退出
-    if(start_menu_run() == -1)
+    // 蜂鸣器初始化失败不阻止游戏；结果图仍然会显示。
+    if(pwm_init() == 0)
     {
-        lcd_end();
-        event_end();
-        return -1;
+        pwm_ok = 1;
+        pwm_ctrl(0);
+    }
+    else
+    {
+        fprintf(stderr, "蜂鸣器初始化失败，继续运行\n");
     }
 
-    // 3、创建显示线程，主线程继续处理触摸
-    pthread_t t1;
-    if(pthread_create(&t1, NULL, display_task, NULL) != 0)
-    {
-        fprintf(stderr, "显示线程创建失败\n");
-        goto END;
-    }
-
-    // 4、轻点收集阳光，从卡片拖到草坪种植植物
     while(1)
     {
-        struct event p1, p2;
-        get_touch(&p1, &p2);
-        if(p1.x == -1 && p1.y == -1 && p2.x == -1 && p2.y == -1)
+        int touch_failed = 0;
+
+        // 2、显示开始界面，等待玩家点击“开始冒险模式”
+        if(start_menu_run() == -1)
             break;
 
-        p1 = touch_convert(p1);
-        p2 = touch_convert(p2);
+        // 3、每次开始新对局前恢复初始状态
+        pthread_mutex_lock(&lock);
+        memset(grass, 0, sizeof(grass));
+        sun_num = GAME_START_SUN;
+        sun_tap.way = OTH;
+        sun_tap.x = -1;
+        sun_tap.y = -1;
+        func_flag = 1;
+        game_state = GAME_RESULT_RUNNING;
+        timer_stop(&pea_cd);
+        pthread_mutex_unlock(&lock);
 
-        if(p1.x >= 0 && p1.y >= 0 && p2.x >= 0 && p2.y >= 0 &&
-           abs(p2.x - p1.x) <= TAP_TOLERANCE &&
-           abs(p2.y - p1.y) <= TAP_TOLERANCE)
+        if(pwm_ok)
+            pwm_ctrl(0);
+
+        // 4、创建显示线程，主线程继续处理触摸
+        if(pthread_create(&t1, NULL, display_task, NULL) != 0)
         {
-            pthread_mutex_lock(&lock);
-            sun_tap = p1;
-            pthread_mutex_unlock(&lock);
-            continue;
+            fprintf(stderr, "显示线程创建失败\n");
+            break;
         }
 
-        // 必须从卡片内按下，在草坪内抬起
-        if(p1.x < 85 || p1.x >= 148 || p1.y < 2 || p1.y >= 97)
-            continue;
-        if(p2.x < grass_x[0] || p2.x >= grass_x[9] || p2.y < 212 || p2.y >= 298)
-            continue;
-
-        for(int i = 0; i < 9; i++)
+        // 5、轻点收集阳光，从卡片拖到草坪种植植物
+        while(1)
         {
-            if(p2.x >= grass_x[i+1])
+            struct event p1, p2;
+            GameResult current_result;
+
+            get_touch(&p1, &p2);
+            if(p1.x == -1 && p1.y == -1 && p2.x == -1 && p2.y == -1)
+            {
+                touch_failed = 1;
+                break;
+            }
+
+            pthread_mutex_lock(&lock);
+            current_result = game_state;
+            pthread_mutex_unlock(&lock);
+            // 结果图出现后，任意一次点击都只负责关闭结果并返回开始界面。
+            if(current_result != GAME_RESULT_RUNNING)
+                break;
+
+            p1 = touch_convert(p1);
+            p2 = touch_convert(p2);
+
+            if(p1.x >= 0 && p1.y >= 0 && p2.x >= 0 && p2.y >= 0 &&
+               abs(p2.x - p1.x) <= TAP_TOLERANCE &&
+               abs(p2.y - p1.y) <= TAP_TOLERANCE)
+            {
+                pthread_mutex_lock(&lock);
+                sun_tap = p1;
+                pthread_mutex_unlock(&lock);
+                continue;
+            }
+
+            // 必须从卡片内按下，在草坪内抬起
+            if(p1.x < 85 || p1.x >= 148 || p1.y < 2 || p1.y >= 97)
+                continue;
+            if(p2.x < grass_x[0] || p2.x >= grass_x[9] ||
+               p2.y < 212 || p2.y >= 298)
                 continue;
 
-            pthread_mutex_lock(&lock);
-            if(grass[i] == 0)
-                grass[i] = 1;
-            pthread_mutex_unlock(&lock);
-            break;
+            for(int i = 0; i < 9; i++)
+            {
+                if(p2.x >= grass_x[i+1])
+                    continue;
+
+                pthread_mutex_lock(&lock);
+                uint64_t now = get_time_ms();
+                // 只有真正种下时才会扣阳光并开始卡片冷却。
+                if(grass[i] == 0 && pea_card_ready(now))
+                {
+                    grass[i] = PEA_SHOOTER_HP;
+                    sun_num -= PEA_SHOOTER_SUNCOST;
+                    timer_start(&pea_cd, now, PEA_CARD_RECHARGE_CD);
+                }
+                pthread_mutex_unlock(&lock);
+                break;
+            }
         }
 
+        // 6、先等待显示线程结束，再关闭设备或返回开始界面
+        pthread_mutex_lock(&lock);
+        func_flag = 0;
+        pthread_mutex_unlock(&lock);
+        pthread_join(t1, NULL);
+
+        if(touch_failed)
+            break;
     }
 
-    // 5、先等待显示线程结束，再关闭设备
-    pthread_mutex_lock(&lock);
-    func_flag = 0;
-    pthread_mutex_unlock(&lock);
-    pthread_join(t1, NULL);
-
-END:
+    if(pwm_ok)
+    {
+        pwm_ctrl(0);
+        pwm_end();
+    }
     pthread_mutex_destroy(&lock);
     lcd_end();
     event_end();

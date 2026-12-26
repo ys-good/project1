@@ -20,6 +20,7 @@
 
 /* ---------- 关卡 ---------- */
 #define GAME_ZOMBIE_TOTAL_COUNT          5u      /* 原版 1-1 共 5 只普通僵尸 */
+#define GAME_START_SUN                   100     /* 每局开始时的阳光数量 */
 
 /* ---------- 阳光 ---------- */
 #define GAME_SUN_VALUE                   25      /* 每次收集获得的阳光 */
@@ -40,9 +41,7 @@
 
 /* ---------- 子弹 ---------- */
 #define GAME_BULLET_MOVE_INTERVAL_MS     20u     /* 子弹移动计时器周期 */
-#define GAME_BULLET_SPEED_PX_PER_SEC     300u    /* 子弹速度 */
-#define GAME_BULLET_STEP_PX \
-    ((GAME_BULLET_SPEED_PX_PER_SEC * GAME_BULLET_MOVE_INTERVAL_MS) / 1000u)
+#define GAME_BULLET_SPEED_PX_PER_SEC     270u    /* 子弹速度，约 270 像素/秒 */
 
 /* ---------- 僵尸 ---------- */
 #define GAME_ZOMBIE_FIRST_SPAWN_DELAY_MS 15000u  /* 第一只僵尸出现前的准备时间 */
@@ -53,5 +52,12 @@
 #define GAME_ZOMBIE_MOVE_STEP_PX \
     ((GAME_ZOMBIE_SPEED_PX_PER_SEC * GAME_ZOMBIE_MOVE_INTERVAL_MS) / 1000u)
 #define GAME_ZOMBIE_EAT_INTERVAL_MS      1000u   /* 僵尸啃食伤害的结算间隔 */
+
+/* ---------- 结算音效 ---------- */
+#define GAME_RESULT_BEEP_MS              100u    /* 每一声 "di" 的时长 */
+#define GAME_RESULT_WIN_GAP_MS           100u    /* 成功：两声之间的间隔 */
+#define GAME_RESULT_WIN_TAIL_MS          300u    /* 成功：最后一声后的静默 */
+#define GAME_RESULT_LOSE_GAP_MS          200u    /* 失败：每两声之间的间隔 */
+#define GAME_RESULT_LOSE_TAIL_MS         100u    /* 失败：最后一声后的静默 */
 
 #endif

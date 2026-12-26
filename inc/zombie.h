@@ -32,6 +32,22 @@ int zombie_init(void);
 int zombie_update(uint64_t now, int *plant_hp, const int *cell_x,
                   int cell_count, int plant_width);
 
+/* 判断 x 右侧是否还有活僵尸，供豌豆射手决定是否开枪。 */
+int zombie_has_ahead(int x);
+
+/*
+ * 判断豌豆的横向区间 [left, right) 是否命中僵尸并扣 damage 点血。
+ * 同一行只取最靠左（离射手最近）的僵尸；命中返回 1，未命中返回 0。
+ * 僵尸血量归零后立即失活，不再生成、移动或啃食。
+ */
+int zombie_hit_by_pea(int left, int right, int damage);
+
+/* 判断是否有活僵尸的前缘越过左边界 left_x，用于判定失败。 */
+int zombie_any_passed(int left_x);
+
+/* 5 只僵尸是否已经全部生成并且全部死亡，用于判定过关。 */
+int zombie_all_dead(void);
+
 /* 把当前所有僵尸画到当前绘制目标（显示线程的后台画布）上。 */
 void zombie_draw(void);
 
