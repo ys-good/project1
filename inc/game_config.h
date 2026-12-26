@@ -25,7 +25,8 @@
 #define GAME_SUN_VALUE                   25      /* 每次收集获得的阳光 */
 #define GAME_SUN_FIRST_SPAWN_DELAY_MS    3000u   /* 开局后第一个阳光出现的时间 */
 #define GAME_SUN_SPAWN_INTERVAL_MS       7000u   /* 后续阳光生成间隔，原版约 10 秒 */
-#define GAME_SUN_LIFETIME_MS             18000u  /* 从生成到消失的总时间，包含下落 */
+#define GAME_SUN_LIFETIME_MS             18000u  /* 未收集时的存活时间，包含下落 */
+#define GAME_SUN_COLLECT_DURATION_MS     360u    /* 点击后飞向左上角的时间 */
 #define GAME_SUN_FALL_INTERVAL_MS        50u     /* 阳光下落计时器周期 */
 #define GAME_SUN_FALL_SPEED_PX_PER_SEC   40u     /* 阳光下落速度 */
 #define GAME_SUN_FALL_STEP_PX \

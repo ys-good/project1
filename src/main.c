@@ -8,6 +8,7 @@
 #include "lcd.h"
 #include "event.h"
 #include "sun.h"
+#include "zombie.h"
 #include "touch_convert.h"
 #include "start_menu.h"
 #include "zombie.h"
@@ -18,8 +19,8 @@
 
 // 草坪九个格子的左右边界，使用 800×480 显示屏坐标
 const int grass_x[10] = {32, 120, 190, 280, 360, 435, 524, 594, 680, 780};
-int plant_hp[9] = {0};  // 0 空地，大于 0 表示植物当前耐久
-int sun_num = 100;      // 当前阳光数量
+int grass[9] = {0};    // 0 空地，1 已种植
+int sun_num = 100;     // 当前阳光数量
 struct event sun_tap = {OTH, -1, -1};  // 主线程提交轻点，显示线程处理一次
 int func_flag = 1;      // 1 运行，0 退出
 pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -63,9 +64,8 @@ void *display_task(void *arg)
     int last_sun = -1;
 
     buffer_enable();
-    display_bmp(0, 0, "background1.bmp");
-    display_bmp_white(85, 2, "kapian_wandou.bmp");
-    buffer_save();
+    if(zombie_init() != 0)
+        fprintf(stderr, "僵尸素材加载失败，本局不生成僵尸\n");
     sun_init();
     if(zombie_init() != 0)
         fprintf(stderr, "僵尸素材加载失败\n");
@@ -79,74 +79,53 @@ void *display_task(void *arg)
         pthread_mutex_lock(&lock);
         int running = func_flag;
         uint64_t now = get_time_ms();
+        int collected = 0;
         // 先按当前画面判断是否点中，再更新下落位置。
         if(sun_tap.x >= 0)
         {
-            collected = sun_collect(sun_tap.x, sun_tap.y, now);
-            sun_num += collected;
+            sun_collect(sun_tap.x, sun_tap.y, now);
             sun_tap.x = -1;
         }
-
-        // 僵尸会生成、移动、换帧，并可能直接修改植物的耐久。
-        // 所以必须在持锁时更新，再统一复制一份植物状态给本帧渲染。
-        zombie_changed = zombie_update(now, plant_hp, grass_x, 9, PLANT_W);
-
         int sun = sun_num;
         for(int i = 0; i < 9; i++)
-            state[i] = plant_hp[i];
+            state[i] = grass[i];
         pthread_mutex_unlock(&lock);
 
         if(sun < 0) sun = 0;
         if(sun > 999) sun = 999;
-
         int base_changed = (sun != last_sun);
         int plant_removed = 0;
         for(int i = 0; i < 9; i++)
-        {
-            if(state[i] > 0 && !drawn[i])
-                base_changed = 1;       // 新种下的植物
-            if(state[i] == 0 && drawn[i])
-                plant_removed = 1;      // 旧植物已经被啃死
-        }
-        if(plant_removed)
-            base_changed = 1;
+            if(state[i] && !drawn[i])
+                base_changed = 1;
 
         int sun_changed = sun_update(now);
-        if(base_changed || sun_changed || collected || zombie_changed)
+        if(base_changed || sun_changed || collected)
         {
-            if(plant_removed)
+            // 恢复底图，擦掉上一帧的阳光。
+            buffer_clear();
+            if(sun != last_sun)
             {
-                // 有植物死亡：清掉旧底图，重画背景、卡片、阳光数量和所有活植物。
-                rebuild_base_layer(state, sun);
+                display_square(20, 75, 3 * W, H, 0xE8E4A7);
+                display_num_3(20, 75, sun, 0x000000);
                 last_sun = sun;
-                for(int i = 0; i < 9; i++)
-                    drawn[i] = (state[i] > 0);
-                buffer_save();
             }
-            else
+
+
+            //卡片拖拽
+            for(int i = 0; i < 9; i++)
             {
-                // 普通重绘：在底图上补新植物和变化的阳光数字。
-                buffer_clear();
-                if(sun != last_sun)
-                {
-                    draw_sun_value(sun);
-                    last_sun = sun;
-                }
+                if(!state[i] || drawn[i])
+                    continue;
 
-                for(int i = 0; i < 9; i++)
-                {
-                    if(state[i] > 0 && !drawn[i])
-                    {
-                        draw_plant_image(i);
-                        drawn[i] = 1;
-                    }
-                }
-                if(base_changed)
-                    buffer_save();
+                int x = (grass_x[i] + grass_x[i+1]) / 2;
+                int y = (212 + 298) / 2;
+                display_bmp_white(x - PLANT_W/2, y - PLANT_H/2, "wandou1.bmp");
+                drawn[i] = 1;
             }
-
-            // 阳光和僵尸都是动态物体，只画在当前帧，不保存进底图。
-            zombie_draw();
+            // 落下的阳光只画在当前帧，不能保存到底图里。
+            if(base_changed)
+                buffer_save();
             sun_draw();
             buffer_show();
         }
@@ -221,8 +200,8 @@ int main(void)
                 continue;
 
             pthread_mutex_lock(&lock);
-            if(plant_hp[i] == 0)
-                plant_hp[i] = PEA_SHOOTER_HP;     // 种下满耐久的豌豆射手
+            if(grass[i] == 0)
+                grass[i] = 1;
             pthread_mutex_unlock(&lock);
             break;
         }
