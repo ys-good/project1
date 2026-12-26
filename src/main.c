@@ -8,6 +8,7 @@
 #include "event.h"
 #include "sun.h"
 #include "touch_convert.h"
+#include "start_menu.h"
 
 #define PLANT_W 80
 #define PLANT_H 80
@@ -111,7 +112,16 @@ int main(void)
         return -1;
     }
 
-    // 2、创建显示线程，主线程继续处理触摸
+    // 2、显示开始界面，等待玩家点击“开始冒险模式”
+    //    其他区域会显示引导页；触摸读取失败则退出
+    if(start_menu_run() == -1)
+    {
+        lcd_end();
+        event_end();
+        return -1;
+    }
+
+    // 3、创建显示线程，主线程继续处理触摸
     pthread_t t1;
     if(pthread_create(&t1, NULL, display_task, NULL) != 0)
     {
@@ -119,7 +129,7 @@ int main(void)
         goto END;
     }
 
-    // 3、轻点收集阳光，从卡片拖到草坪种植植物
+    // 4、轻点收集阳光，从卡片拖到草坪种植植物
     while(1)
     {
         struct event p1, p2;
@@ -160,7 +170,7 @@ int main(void)
 
     }
 
-    // 4、先等待显示线程结束，再关闭设备
+    // 5、先等待显示线程结束，再关闭设备
     pthread_mutex_lock(&lock);
     func_flag = 0;
     pthread_mutex_unlock(&lock);

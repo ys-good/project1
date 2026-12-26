@@ -22,7 +22,7 @@ typedef struct
     int active;             /* 0 停止，1 运行 */
 } GameTimer;
 
-/* 获取当前单调递增时间，单位毫秒 */1
+/* 获取当前单调递增时间，单位毫秒 */
 uint64_t get_time_ms(void);
 
 /* 启动或重新启动单次/周期计时器 */
