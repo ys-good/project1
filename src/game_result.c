@@ -63,7 +63,8 @@ void game_result_show(GameResult result)
      * 不再假设固定 800×480 / 54 字节偏移。
      */
     buffer_disable();
-    display_bmp_white(0, 0, path);
+    // 500×300 的结算图在 800×480 屏幕上居中。
+    display_bmp_white(150, 90, path);
 
     if(result == GAME_RESULT_WIN)
     {

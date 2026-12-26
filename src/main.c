@@ -15,17 +15,22 @@
 #include "touch_convert.h"
 #include "start_menu.h"
 #include "pwm.h"
+#include "music.h"
 
 #define PLANT_W 80
 #define PLANT_H 80
 #define PEA_CARD_IMAGE "kapian_wandou.bmp"
 #define PEA_CARD_DISABLED_IMAGE "kapian_wandou2.bmp"
+#define MUSIC_X (LCD_WIDTH - 30)
+#define MUSIC_Y 30
+#define MUSIC_RADIUS 29
 #define TAP_TOLERANCE 15  // 允许手指轻点时有少量偏移，单位为屏幕像素
 
 // 草坪九个格子的左右边界，使用 800×480 显示屏坐标
 const int grass_x[10] = {32, 120, 190, 280, 360, 435, 524, 594, 680, 780};
 int grass[9] = {0};    // 0 空地，正数为植物当前耐久
 int sun_num = GAME_START_SUN;     // 当前阳光数量
+int music_playing = 1; // 进入关卡时自动播放，0 表示暂停
 GameTimer pea_cd = {0};           // 豌豆射手卡片冷却，开局可直接种植
 struct event sun_tap = {OTH, -1, -1};  // 主线程提交轻点，显示线程处理一次
 int func_flag = 1;     // 1 运行，0 退出
@@ -46,6 +51,7 @@ void *display_task(void *arg)
     int drawn[9] = {0};
     int last_sun = -1;
     int last_card_ready = -1;
+    int last_playing = -1;
 
     buffer_enable();
     if(zombie_init() != 0)
@@ -95,6 +101,7 @@ void *display_task(void *arg)
             game_state = outcome;
 
         int sun = sun_num;
+        int playing = music_playing;
         card_ready = pea_card_ready(now);
         for(int i = 0; i < 9; i++)
             state[i] = grass[i] > 0;
@@ -124,7 +131,7 @@ void *display_task(void *arg)
 
         // 首帧、阳光变化、卡片状态、植物增减都需要更新静态底图。
         int rebuild = (card_ready != last_card_ready) || (last_sun < 0);
-        int base_changed = rebuild || (sun != last_sun);
+        int base_changed = rebuild || sun != last_sun || playing != last_playing;
         for(int i = 0; i < 9; i++)
         {
             if(state[i] != drawn[i])
@@ -177,6 +184,26 @@ void *display_task(void *arg)
                                   "wandou1.bmp");
             }
 
+            // 圆形底色覆盖旧图标，白色图标表示点击后执行的操作。
+            if(rebuild || playing != last_playing)
+            {
+                display_circle(MUSIC_X, MUSIC_Y, MUSIC_RADIUS, 0x333333);
+                if(playing)
+                {
+                    display_square(MUSIC_X - 13, MUSIC_Y - 15, 8, 30, 0xFFFFFF);
+                    display_square(MUSIC_X + 5, MUSIC_Y - 15, 8, 30, 0xFFFFFF);
+                }
+                else
+                {
+                    // 逐行绘制向右的实心三角形。
+                    for(int i = -15; i <= 15; i++)
+                    {
+                        int w = 31 - 2 * abs(i);
+                        display_square(MUSIC_X - 10, MUSIC_Y + i, w, 1, 0xFFFFFF);
+                    }
+                }
+                last_playing = playing;
+            }
             if(base_changed)
                 buffer_save();
 
@@ -233,6 +260,7 @@ int main(void)
         pthread_mutex_lock(&lock);
         memset(grass, 0, sizeof(grass));
         sun_num = GAME_START_SUN;
+        music_playing = 1;
         sun_tap.way = OTH;
         sun_tap.x = -1;
         sun_tap.y = -1;
@@ -244,14 +272,16 @@ int main(void)
         if(pwm_ok)
             pwm_ctrl(0);
 
-        // 4、创建显示线程，主线程继续处理触摸
+        // 4、每局启动一次背景音乐，创建显示线程前完成播放器启动。
+        music_ctrl(PLAY, "bgm.mp3");
         if(pthread_create(&t1, NULL, display_task, NULL) != 0)
         {
             fprintf(stderr, "显示线程创建失败\n");
+            music_ctrl(KILL, NULL);
             break;
         }
 
-        // 5、轻点收集阳光，从卡片拖到草坪种植植物
+        // 5、轻点控制音乐或收集阳光，从卡片拖到草坪种植植物
         while(1)
         {
             struct event p1, p2;
@@ -278,6 +308,19 @@ int main(void)
                abs(p2.x - p1.x) <= TAP_TOLERANCE &&
                abs(p2.y - p1.y) <= TAP_TOLERANCE)
             {
+                // 右上角 60×60 的触摸区域优先处理，不触发阳光收集。
+                if(p1.x >= MUSIC_X - 30 && p1.x < MUSIC_X + 30 &&
+                   p1.y >= MUSIC_Y - 30 && p1.y < MUSIC_Y + 30)
+                {
+                    pthread_mutex_lock(&lock);
+                    music_playing = !music_playing;
+                    int playing = music_playing;
+                    pthread_mutex_unlock(&lock);
+
+                    music_ctrl(playing ? CONT : STOP, NULL);
+                    continue;
+                }
+
                 pthread_mutex_lock(&lock);
                 sun_tap = p1;
                 pthread_mutex_unlock(&lock);
@@ -315,6 +358,7 @@ int main(void)
         func_flag = 0;
         pthread_mutex_unlock(&lock);
         pthread_join(t1, NULL);
+        music_ctrl(KILL, NULL);
 
         if(touch_failed)
             break;
