@@ -1,55 +1,85 @@
+#include <pthread.h>
 #include <stdio.h>
+#include <unistd.h>
+#include "game_config.h"
 #include "lcd.h"
 #include "event.h"
 #include "touch_convert.h"
 
+#define PLANT_W 80
+#define PLANT_H 80
+
 // 草坪九个格子的左右边界，使用 800×480 显示屏坐标
 static const int grass_x[10] = {32, 120, 190, 280, 360, 435, 524, 594, 680, 780};
-static int plant_w, plant_h;
+static int grass[9] = {0};    // 0 空地，1 已种植
+static int func_flag = 1;     // 1 运行，0 退出
+static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
-// 读取 BMP 的实际宽高，只用于居中，不缩放图片
-static int read_plant_size(void)
+// 显示线程独立刷新，所有 LCD 绘制都在这里完成
+static void *display_task(void *arg)
 {
-    FILE *fp = fopen("wandou1.bmp", "rb");
-    if(fp == NULL)
-        return -1;
+    (void)arg;
+    int display_flag = 0;     // 0 初始化界面，1 游戏运行
+    int drawn[9] = {0};       // 记录已经画过的植物
+    int state[9];
 
-    int ok = fseek(fp, 18, SEEK_SET) == 0 &&
-             fread(&plant_w, sizeof(plant_w), 1, fp) == 1 &&
-             fread(&plant_h, sizeof(plant_h), 1, fp) == 1;
-    fclose(fp);
+    while(1)
+    {
+        switch(display_flag)
+        {
+            case 0:
+                display_bmp(0, 0, "background1.bmp");
+                display_bmp_white(85, 2, "kapian_wandou.bmp");
+                display_flag = 1;
+                continue;
 
-    if(!ok || plant_w <= 0 || plant_w > 800 ||
-       plant_h == 0 || plant_h < -480 || plant_h > 480)
-        return -1;
-    if(plant_h < 0)
-        plant_h = -plant_h;
-    return 0;
+            case 1:
+            {
+                // 只在复制共享数据时持锁，绘图期间仍可接收触摸
+                pthread_mutex_lock(&lock);
+                int running = func_flag;
+                for(int i = 0; i < 9; i++)
+                    state[i] = grass[i];
+                pthread_mutex_unlock(&lock);
+
+                for(int i = 0; i < 9; i++)
+                {
+                    if(state[i] == 0 || drawn[i])
+                        continue;
+
+                    int x = (grass_x[i] + grass_x[i+1]) / 2;
+                    int y = (212 + 298) / 2;
+                    display_bmp_white(x - PLANT_W/2, y - PLANT_H/2, "wandou1.bmp");
+                    drawn[i] = 1;
+                }
+                // 退出前画完最后一次触摸提交的植物
+                if(!running)
+                  return NULL;
+                break;
+            }
+        }
+
+        usleep(GAME_SCREEN_REFRESH_INTERVAL_MS * 1000u);
+    }
 }
 
 int main(void)
 {
-    int grass[9] = {0};    // 0 空地，1 已种植
-
     // 1、初始化显示屏和触摸屏
-    if(lcd_init() == -1)
-        return -1;
-    if(event_init() == -1)
+    if(lcd_init() == -1 || event_init() == -1)  // 任一初始化失败
     {
-        lcd_end();
-        return -1;
+        return -1;      // 结束程序
     }
 
-    // 2、显示草坪背景和阳光右侧的卡片
-    if(read_plant_size() == -1)
+    // 2、创建显示线程，主线程继续处理触摸
+    pthread_t t1;
+    if(pthread_create(&t1, NULL, display_task, NULL) != 0)
     {
-        fprintf(stderr, "无法读取 wandou1.bmp 的尺寸\n");
+        fprintf(stderr, "显示线程创建失败\n");
         goto END;
     }
-    display_bmp(0, 0, "background1.bmp");
-    display_bmp_white(85, 2, "kapian_wandou.bmp");
 
-    // 3、每次手指抬起后，判断落点并直接绘制植物
+    // 3、等待手指抬起，判断落点并更新种植状态
     while(1)
     {
         struct event p1, p2;
@@ -70,18 +100,23 @@ int main(void)
         {
             if(p2.x >= grass_x[i+1])
                 continue;
-            if(grass[i])
-                break;
 
-            int x = (grass_x[i] + grass_x[i+1]) / 2;
-            int y = (212 + 298) / 2;
-            display_bmp_white(x - plant_w/2, y - plant_h/2, "wandou1.bmp");
-            grass[i] = 1;
+            pthread_mutex_lock(&lock);
+            if(grass[i] == 0)
+                grass[i] = 1;
+            pthread_mutex_unlock(&lock);
             break;
         }
     }
 
+    // 4、先等待显示线程结束，再关闭设备
+    pthread_mutex_lock(&lock);
+    func_flag = 0;
+    pthread_mutex_unlock(&lock);
+    pthread_join(t1, NULL);
+
 END:
+    pthread_mutex_destroy(&lock);
     lcd_end();
     event_end();
     return -1;
