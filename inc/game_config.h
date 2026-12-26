@@ -22,6 +22,7 @@
 #define GAME_ZOMBIE_TOTAL_COUNT          5u      /* 原版 1-1 共 5 只普通僵尸 */
 
 /* ---------- 阳光 ---------- */
+#define GAME_SUN_VALUE                   25      /* 每次收集获得的阳光 */
 #define GAME_SUN_FIRST_SPAWN_DELAY_MS    3000u   /* 开局后第一个阳光出现的时间 */
 #define GAME_SUN_SPAWN_INTERVAL_MS       7000u   /* 后续阳光生成间隔，原版约 10 秒 */
 #define GAME_SUN_LIFETIME_MS             18000u  /* 从生成到消失的总时间，包含下落 */

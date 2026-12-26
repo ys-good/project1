@@ -5,6 +5,9 @@
 #define	W	16		//	自己找的字符的宽度
 #define	H	19		//	自己找的字符的高度
 
+#define LCD_WIDTH  800
+#define LCD_HEIGHT 480
+
 /*
     lcd_init:   显示屏初始化(打开 + 映射)
     retval:     0 成功,-1 失败
@@ -16,6 +19,14 @@ int lcd_init();
 */
 void lcd_end();
 
+// 只在显示线程调用。默认直接绘制，启用后由 buffer_show 统一提交画面。
+void buffer_enable(void);   // 从当前屏幕开始后台绘制
+void buffer_disable(void);  // 恢复直接绘制，不提交未显示的画面
+void buffer_point(int x, int y, int color);
+void buffer_save(void);     // 保存当前画布为静态底图
+void buffer_clear(void);    // 将静态底图复制回画布
+void buffer_show(void);     // 画布 -> LCD
+
 /*
 	display_point:	在屏幕坐标为 (x,y) 的像素点显示颜色为 color
 	@x:				像素点在显示屏横坐标
@@ -23,6 +34,11 @@ void lcd_end();
 	@color:			像素点待显示的颜色
 */
 void display_point(int x,int y,int color);
+
+// 保存屏幕内的一块矩形背景，最大 50×50 像素。仅由显示线程调用。
+// 每次保存会替换上一块缓存，恢复时必须使用相同的坐标和尺寸。
+void save_background(int x, int y, int w, int h);
+void restore_background(int x, int y, int w, int h);
 
 /*
 	display_square:	在屏幕坐标(x0,y0)为 起点显示一个宽为 w,高为 h,颜色为 color的矩形

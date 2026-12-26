@@ -12,6 +12,17 @@
 int lcd_fd = -1;            //  显示屏文件描述符
 int *plcd = NULL;           //  显示屏第一个像素点地址
 
+// 静态底图保留背景、卡片、植物和阳光数字，动态物体只画在 canvas 上。
+static int base_layer[LCD_HEIGHT][LCD_WIDTH];
+static int canvas[LCD_HEIGHT][LCD_WIDTH];
+static int buffer_enabled = 0;
+
+// 显示线程共用一块背景缓存，宽度为 0 表示没有可恢复的背景。
+#define BG_W 50
+#define BG_H 50
+static int background[BG_H][BG_W];
+static int bg_x, bg_y, bg_w, bg_h;
+
 /*--  文字:  0  --*/
 /*--  宋体14;  此字体下对应的点阵为：宽x高=10x19   --*/
 /*--  宽度不是8的倍数，现调整为：宽度x高度=16x19  --*/
@@ -87,10 +98,12 @@ int lcd_init()
     }	
 
     //  2、映射  		   
-    plcd = mmap(NULL,800*480*4,PROT_READ|PROT_WRITE,MAP_SHARED,lcd_fd,0);
+    plcd = mmap(NULL,sizeof(canvas),PROT_READ|PROT_WRITE,MAP_SHARED,lcd_fd,0);
     if(plcd == MAP_FAILED)      //    映射失败
     {
         perror("mmap error");
+        close(lcd_fd);
+        lcd_fd = -1;
         return -1;
     }	
     return 0;                   //  初始化成功
@@ -101,11 +114,65 @@ int lcd_init()
 void lcd_end()
 {
     //  1、解除映射       munmap       
-    munmap(plcd,800*480*4);
+    buffer_disable();
+    if(plcd != NULL && plcd != MAP_FAILED)
+        munmap(plcd, sizeof(canvas));
+    plcd = NULL;
+    bg_w = 0;
 
     //  2、关闭显示屏文件
-    close(lcd_fd);
+    if(lcd_fd >= 0)
+        close(lcd_fd);
+    lcd_fd = -1;
 }
+
+void buffer_enable(void)
+{
+    if(buffer_enabled || plcd == NULL || plcd == MAP_FAILED)
+        return;
+
+    memcpy(canvas, plcd, sizeof(canvas));
+    memcpy(base_layer, canvas, sizeof(base_layer));
+    bg_w = 0;
+    buffer_enabled = 1;
+}
+
+void buffer_disable(void)
+{
+    buffer_enabled = 0;
+    bg_w = 0;
+}
+
+void buffer_point(int x, int y, int color)
+{
+    if(x >= 0 && x < LCD_WIDTH && y >= 0 && y < LCD_HEIGHT)
+        canvas[y][x] = color;
+}
+
+void buffer_save(void)
+{
+    if(buffer_enabled)
+        memcpy(base_layer, canvas, sizeof(base_layer));
+}
+
+void buffer_clear(void)
+{
+    if(buffer_enabled)
+        memcpy(canvas, base_layer, sizeof(canvas));
+}
+
+void buffer_show(void)
+{
+    if(buffer_enabled && plcd != NULL && plcd != MAP_FAILED)
+        memcpy(plcd, canvas, sizeof(canvas));
+}
+
+// 局部背景和滚动文字也从当前绘制目标读取像素。
+static int read_pixel(int x, int y)
+{
+    return buffer_enabled ? canvas[y][x] : plcd[y * LCD_WIDTH + x];
+}
+
 /*
 	display_point:	在屏幕坐标为 (x,y) 的像素点显示颜色为 color
 	@x:				像素点在显示屏横坐标
@@ -114,11 +181,47 @@ void lcd_end()
 */
 void display_point(int x,int y,int color)
 {
-	if(x >= 0 && x < 800 && y >= 0 && y < 480)		//	防憨批设置
-	{
-		*(plcd + 800*y + x) = color;
-	}
+    if(buffer_enabled)
+        buffer_point(x, y, color);
+    else if(plcd != NULL && plcd != MAP_FAILED &&
+            x >= 0 && x < LCD_WIDTH && y >= 0 && y < LCD_HEIGHT)
+        plcd[y * LCD_WIDTH + x] = color;
 }
+
+void save_background(int x, int y, int w, int h)
+{
+    bg_w = 0;
+    if(plcd == NULL || plcd == MAP_FAILED)
+        return;
+    if(w <= 0 || w > BG_W || h <= 0 || h > BG_H)
+        return;
+    if(x < 0 || y < 0 || x > LCD_WIDTH - w || y > LCD_HEIGHT - h)
+        return;
+
+    for(int i = 0; i < h; i++)
+        for(int j = 0; j < w; j++)
+            background[i][j] = read_pixel(x + j, y + i);
+
+    bg_x = x;
+    bg_y = y;
+    bg_w = w;
+    bg_h = h;
+}
+
+void restore_background(int x, int y, int w, int h)
+{
+    if(plcd == NULL || plcd == MAP_FAILED || bg_w == 0)
+        return;
+    if(x != bg_x || y != bg_y || w != bg_w || h != bg_h)
+        return;
+
+    for(int i = 0; i < h; i++)
+        for(int j = 0; j < w; j++)
+            display_point(x + j, y + i, background[i][j]);
+
+    bg_w = 0;
+}
+
 /*
 	display_square:	在屏幕坐标(x0,y0)为 起点显示一个宽为 w,高为 h,颜色为 color的矩形
 	@x0:			待显示矩形在显示屏起始横坐标
@@ -266,8 +369,8 @@ void display_bmp(int x0,int y0,char *bmp_path)
             	a = 0;
             }
             int color = a << 24 | r << 16 | g << 8 | b; 	//	当前像素点的颜色值
-            display_point(width>0 ? x:abs(width)-1-x,
-            height>0 ? height-1-y:y,color);
+            display_point(x0 + (width > 0 ? x : abs(width)-1-x),
+                          y0 + (height > 0 ? height-1-y : y), color);
             // 宽度 > 0 左到右保存,< 0 右到左保存
             // 高度 > 0 下到上保存,< 0 上到下保存
             // 从 0 计数
@@ -278,10 +381,10 @@ void display_bmp(int x0,int y0,char *bmp_path)
 void display_bmp_white(int x0,int y0,char *bmp_path)
 {
     //  1、打开 BMP 图片
-    int bmp_fd = open(bmp_path,O_RDWR);
+    int bmp_fd = open(bmp_path,O_RDONLY);
     if(bmp_fd == -1)
     {
-        perror("open BMP erro");
+        perror(bmp_path);
         return ;
     }
     
@@ -305,8 +408,6 @@ void display_bmp_white(int x0,int y0,char *bmp_path)
     short depth;
     lseek(bmp_fd,0x1c,SEEK_SET);
     read(bmp_fd,&depth,2);
-
-    printf("%s:%d-%d-%hd\n",bmp_path,width,height,depth);
 
     //  4、一行字节 + 填充字节
     int line_bytes = abs(width) * depth / 8;
@@ -630,6 +731,7 @@ static struct
     }}
 };
 void display_scroll(int y0, const char *str, int color, int speed)
+
 {
     const int w = 32;
     const int h = 32;
@@ -683,7 +785,7 @@ void display_scroll(int y0, const char *str, int color, int speed)
     {
         for(int x = 0; x < 800; x++)
         {
-            bg[y][x] = plcd[(y0 + y) * 800 + x];
+            bg[y][x] = read_pixel(x, y0 + y);
         }
     }
 
@@ -713,6 +815,7 @@ void display_scroll(int y0, const char *str, int color, int speed)
                     display_char(x + i * w, y0, w, h, font[i], color);
                 }
             }
+            buffer_show();
             usleep(speed);
         }
     }
