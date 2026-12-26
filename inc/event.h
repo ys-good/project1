@@ -36,4 +36,13 @@ struct event get_event();
 */
 void get_touch(struct event *p1, struct event *p2);
 
+/*
+    event_poll: 非阻塞轮询触摸事件，适合需要同时跑计时器的主循环。
+    @p1: 按下时的原始坐标
+    @p2: 抬起前最后上报的原始坐标
+    retval: 1 完成一次手指抬起事件，0 还没有完整事件，-1 读取失败。
+    没有完整事件时 p1/p2 的坐标均为 -1。
+*/
+int event_poll(struct event *p1, struct event *p2);
+
 #endif              //  固定格式

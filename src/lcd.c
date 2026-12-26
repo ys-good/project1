@@ -107,6 +107,14 @@ void lcd_end()
     close(lcd_fd);
 }
 /*
+    lcd_get_framebuffer: 获取映射后的帧缓冲首地址
+    retval:             成功返回帧缓冲指针，初始化前返回 NULL
+*/
+int *lcd_get_framebuffer(void)
+{
+    return plcd;
+}
+/*
 	display_point:	在屏幕坐标为 (x,y) 的像素点显示颜色为 color
 	@x:				像素点在显示屏横坐标
 	@y:				像素点在显示屏纵坐标
@@ -196,7 +204,7 @@ void display_char(int x0,int y0,int w,int h,unsigned char *name,int color)
 void display_bmp(int x0,int y0,char *bmp_path)
 {
     //  1、打开 BMP 图片
-    int bmp_fd = open(bmp_path,O_RDWR); //  读写指定 BMP 图片
+    int bmp_fd = open(bmp_path,O_RDONLY); //  只读指定 BMP 图片
     if(bmp_fd == -1)
     {
         perror("open BMP erro");
@@ -278,7 +286,7 @@ void display_bmp(int x0,int y0,char *bmp_path)
 void display_bmp_white(int x0,int y0,char *bmp_path)
 {
     //  1、打开 BMP 图片
-    int bmp_fd = open(bmp_path,O_RDWR);
+    int bmp_fd = open(bmp_path,O_RDONLY);
     if(bmp_fd == -1)
     {
         perror("open BMP erro");
@@ -367,7 +375,7 @@ void display_bmp_white(int x0,int y0,char *bmp_path)
 void display_bmp_special(int x0,int y0,char *bmp_path)
 {
     //  1、打开 BMP 图片
-    int fd = open(bmp_path,O_RDWR);     //    读写打开对应的 BMP 图片
+    int fd = open(bmp_path,O_RDONLY);     //    只读打开对应的 BMP 图片
 	if(fd == -1)
     {
     	perror("open error");  		    //	自动解析错误 
