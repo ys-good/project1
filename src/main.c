@@ -177,8 +177,12 @@ int main(void)
                 continue;
 
             pthread_mutex_lock(&lock);
-            if(grass[i] == 0)
+            // 种植和扣费一起完成，显示线程会在同一帧更新植物和余额。
+            if(grass[i] == 0 && sun_num >= PEA_SHOOTER_SUNCOST)
+            {
                 grass[i] = PEA_SHOOTER_HP;
+                sun_num -= PEA_SHOOTER_SUNCOST;
+            }
             pthread_mutex_unlock(&lock);
             break;
         }
