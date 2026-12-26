@@ -1,6 +1,5 @@
 #include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -10,18 +9,12 @@
 #include "pwm.h"
 #include "zombie.h"
 
-static uint16_t result_read_le16(const unsigned char *p)
-{
-    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
-}
+#define RESULT_PIXEL_COUNT (RESULT_IMAGE_WIDTH * RESULT_IMAGE_HEIGHT)
 
-static uint32_t result_read_le32(const unsigned char *p)
-{
-    return (uint32_t)p[0]
-           | ((uint32_t)p[1] << 8)
-           | ((uint32_t)p[2] << 16)
-           | ((uint32_t)p[3] << 24);
-}
+static uint32_t result_pixels[RESULT_PIXEL_COUNT];
+static uint32_t result_queue[RESULT_PIXEL_COUNT];
+static GameResult pending_result = GAME_RESULT_RUNNING;
+static uint64_t pending_result_time;
 
 /* 判断一个已加载像素是否属于白色/近白色背景。 */
 static int result_is_background(uint32_t color)
@@ -60,177 +53,100 @@ static void result_mark_background(uint32_t *pixels, int width, int height,
 }
 
 /*
- * 只去掉结果图外圈连着的白色背景，再叠加到当前画面。
- * 这样外部白底透明，但图案内部白色的“胜利/失败”文字和亮部仍然保留。
- * 从四条边开始做 4 邻域泛洪，只有与边缘连通的白色/近白色像素才被去掉。
+ * 按固定 800×480、24 位 BMP 读取像素，直接叠加到当前画面上。
+ * 只去掉与图像边缘连通的白色背景，保留内部白色文字和亮部。
+ * 文件尾部如果不够整行，缺的像素按白色处理，不再逐行报读取错误。
  */
-static int draw_result_overlay(const char *path)
+static void draw_result_overlay(const char *path)
 {
     FILE *fp = fopen(path, "rb");
-    unsigned char file_header[14];
-    unsigned char info_header[40];
-    uint32_t data_offset;
-    int32_t raw_width;
-    int32_t raw_height;
-    uint16_t bpp;
-    uint32_t compression;
-    int width;
-    int height;
-    int bytes_per_pixel;
+    unsigned char row[RESULT_IMAGE_WIDTH * RESULT_IMAGE_BYTES_PER_PIXEL];
     int file_row;
     int x;
     int y;
-    uint32_t row_stride;
-    size_t pixel_count;
     size_t head;
     size_t tail;
-    unsigned char *row = NULL;
-    uint32_t *pixels = NULL;
-    uint32_t *queue = NULL;
 
     if(fp == NULL)
+        return;
+
+    fseek(fp, RESULT_IMAGE_DATA_OFFSET, SEEK_SET);
+    for(file_row = 0; file_row < RESULT_IMAGE_HEIGHT; file_row++)
     {
-        perror(path);
-        return -1;
-    }
+        memset(row, 0xFF, sizeof(row));
+        fread(row, 1, sizeof(row), fp);
 
-    if(fread(file_header, 1, sizeof(file_header), fp) != sizeof(file_header) ||
-       fread(info_header, 1, sizeof(info_header), fp) != sizeof(info_header) ||
-       memcmp(file_header, "BM", 2) != 0)
-    {
-        fprintf(stderr, "不是有效的结算图 BMP: %s\n", path);
-        fclose(fp);
-        return -1;
-    }
-
-    data_offset = result_read_le32(file_header + 10);
-    raw_width = (int32_t)result_read_le32(info_header + 4);
-    raw_height = (int32_t)result_read_le32(info_header + 8);
-    bpp = result_read_le16(info_header + 14);
-    compression = result_read_le32(info_header + 16);
-
-    if(raw_width == 0 || raw_width < -1024 || raw_width > 1024 ||
-       raw_height == 0 || raw_height < -1024 || raw_height > 1024 ||
-       (bpp != 24 && bpp != 32) || compression != 0)
-    {
-        fprintf(stderr, "不支持的结算图 BMP: %s\n", path);
-        fclose(fp);
-        return -1;
-    }
-
-    width = raw_width < 0 ? -raw_width : raw_width;
-    height = raw_height < 0 ? -raw_height : raw_height;
-    bytes_per_pixel = bpp / 8;
-    row_stride = ((uint32_t)width * (uint32_t)bytes_per_pixel + 3u) & ~3u;
-    pixel_count = (size_t)width * (size_t)height;
-
-    row = malloc(row_stride);
-    pixels = malloc(pixel_count * sizeof(uint32_t));
-    queue = malloc(pixel_count * sizeof(uint32_t));
-    if(row == NULL || pixels == NULL || queue == NULL)
-    {
-        fprintf(stderr, "结算图内存不足: %s\n", path);
-        free(row);
-        free(pixels);
-        free(queue);
-        fclose(fp);
-        return -1;
-    }
-
-    if(fseek(fp, (long)data_offset, SEEK_SET) != 0)
-    {
-        perror(path);
-        free(row);
-        free(pixels);
-        free(queue);
-        fclose(fp);
-        return -1;
-    }
-
-    /* 按显示坐标读入整张图片，统一成 0xAARRGGBB，方便后面做连通判断。 */
-    for(file_row = 0; file_row < height; file_row++)
-    {
-        int dest_y = raw_height > 0 ? height - 1 - file_row : file_row;
-
-        if(fread(row, 1, row_stride, fp) != row_stride)
+        /* BMP 行按从下到上存储，显示时要翻过来。 */
+        y = RESULT_IMAGE_HEIGHT - 1 - file_row;
+        for(x = 0; x < RESULT_IMAGE_WIDTH; x++)
         {
-            fprintf(stderr, "读取结算图失败: %s\n", path);
-            free(row);
-            free(pixels);
-            free(queue);
-            fclose(fp);
-            return -1;
-        }
+            unsigned char b = row[x * RESULT_IMAGE_BYTES_PER_PIXEL];
+            unsigned char g = row[x * RESULT_IMAGE_BYTES_PER_PIXEL + 1];
+            unsigned char r = row[x * RESULT_IMAGE_BYTES_PER_PIXEL + 2];
 
-        for(x = 0; x < width; x++)
-        {
-            const unsigned char *p = row + (size_t)x * bytes_per_pixel;
-            unsigned char b = p[0];
-            unsigned char g = p[1];
-            unsigned char r = p[2];
-            int dest_x = raw_width > 0 ? x : width - 1 - x;
-
-            pixels[(size_t)dest_y * (size_t)width + (size_t)dest_x] =
+            result_pixels[(size_t)y * RESULT_IMAGE_WIDTH + x] =
                 0xFF000000u | ((uint32_t)r << 16)
                 | ((uint32_t)g << 8) | (uint32_t)b;
         }
     }
-
     fclose(fp);
-    fp = NULL;
-    free(row);
-    row = NULL;
 
-    /* 四条边上的白色像素作为泛洪起点。 */
+    /* 从四条边开始泛洪，只把与边缘连通的白色背景标成透明。 */
     head = 0;
     tail = 0;
-    for(x = 0; x < width; x++)
+    for(x = 0; x < RESULT_IMAGE_WIDTH; x++)
     {
-        result_mark_background(pixels, width, height,
-                               x, 0, queue, &tail);
-        result_mark_background(pixels, width, height,
-                               x, height - 1, queue, &tail);
+        result_mark_background(result_pixels, RESULT_IMAGE_WIDTH,
+                               RESULT_IMAGE_HEIGHT, x, 0,
+                               result_queue, &tail);
+        result_mark_background(result_pixels, RESULT_IMAGE_WIDTH,
+                               RESULT_IMAGE_HEIGHT,
+                               x, RESULT_IMAGE_HEIGHT - 1,
+                               result_queue, &tail);
     }
-    for(y = 0; y < height; y++)
+    for(y = 0; y < RESULT_IMAGE_HEIGHT; y++)
     {
-        result_mark_background(pixels, width, height,
-                               0, y, queue, &tail);
-        result_mark_background(pixels, width, height,
-                               width - 1, y, queue, &tail);
+        result_mark_background(result_pixels, RESULT_IMAGE_WIDTH,
+                               RESULT_IMAGE_HEIGHT, 0, y,
+                               result_queue, &tail);
+        result_mark_background(result_pixels, RESULT_IMAGE_WIDTH,
+                               RESULT_IMAGE_HEIGHT,
+                               RESULT_IMAGE_WIDTH - 1, y,
+                               result_queue, &tail);
     }
 
-    /* 只去除与边缘连通的白色，内部文字等白色区域不会被删掉。 */
     while(head < tail)
     {
-        uint32_t index = queue[head++];
-        int px = (int)(index % (uint32_t)width);
-        int py = (int)(index / (uint32_t)width);
+        uint32_t index = result_queue[head++];
+        int px = (int)(index % (uint32_t)RESULT_IMAGE_WIDTH);
+        int py = (int)(index / (uint32_t)RESULT_IMAGE_WIDTH);
 
-        result_mark_background(pixels, width, height,
-                               px - 1, py, queue, &tail);
-        result_mark_background(pixels, width, height,
-                               px + 1, py, queue, &tail);
-        result_mark_background(pixels, width, height,
-                               px, py - 1, queue, &tail);
-        result_mark_background(pixels, width, height,
-                               px, py + 1, queue, &tail);
+        result_mark_background(result_pixels, RESULT_IMAGE_WIDTH,
+                               RESULT_IMAGE_HEIGHT, px - 1, py,
+                               result_queue, &tail);
+        result_mark_background(result_pixels, RESULT_IMAGE_WIDTH,
+                               RESULT_IMAGE_HEIGHT, px + 1, py,
+                               result_queue, &tail);
+        result_mark_background(result_pixels, RESULT_IMAGE_WIDTH,
+                               RESULT_IMAGE_HEIGHT, px, py - 1,
+                               result_queue, &tail);
+        result_mark_background(result_pixels, RESULT_IMAGE_WIDTH,
+                               RESULT_IMAGE_HEIGHT, px, py + 1,
+                               result_queue, &tail);
     }
 
-    /* 剩下的非 0 像素就是前景，直接写到当前帧缓冲。 */
-    for(y = 0; y < height; y++)
+    /* 剩下的非 0 像素就是前景。 */
+    for(y = 0; y < RESULT_IMAGE_HEIGHT; y++)
     {
-        for(x = 0; x < width; x++)
+        for(x = 0; x < RESULT_IMAGE_WIDTH; x++)
         {
-            uint32_t color = pixels[(size_t)y * (size_t)width + (size_t)x];
+            uint32_t color = result_pixels[
+                (size_t)y * RESULT_IMAGE_WIDTH + x];
 
             if(color != 0u)
                 display_point(x, y, (int)color);
         }
     }
-
-    free(pixels);
-    free(queue);
-    return 0;
 }
 
 /* 响 on_ms 毫秒，再静默 gap_ms 毫秒。 */
@@ -242,13 +158,30 @@ static void result_beep(unsigned int on_ms, unsigned int gap_ms)
     usleep(gap_ms * 1000u);
 }
 
-GameResult game_result_check(int left_boundary_x)
+void game_result_reset(void)
 {
-    if(zombie_any_passed(left_boundary_x))
-        return GAME_RESULT_LOSE;
-    if(zombie_all_dead())
-        return GAME_RESULT_WIN;
-    return GAME_RESULT_RUNNING;
+    pending_result = GAME_RESULT_RUNNING;
+    pending_result_time = 0;
+}
+
+GameResult game_result_check(int left_boundary_x, uint64_t now)
+{
+    if(pending_result == GAME_RESULT_RUNNING)
+    {
+        if(zombie_any_passed(left_boundary_x))
+            pending_result = GAME_RESULT_LOSE;
+        else if(zombie_all_dead())
+            pending_result = GAME_RESULT_WIN;
+        else
+            return GAME_RESULT_RUNNING;
+
+        pending_result_time = now;
+    }
+
+    if(now - pending_result_time < GAME_RESULT_SETTLE_DELAY_MS)
+        return GAME_RESULT_RUNNING;
+
+    return pending_result;
 }
 
 void game_result_show(GameResult result)
@@ -258,7 +191,7 @@ void game_result_show(GameResult result)
 
     /*
      * 结果图不是整屏替换：先关掉后台画布，让 display_point 直接写当前屏幕，
-     * 再跳过白色背景，只把胜利/失败图案和文字叠上去。
+     * 再把去掉白底的胜利/失败图案叠上去。
      */
     buffer_disable();
     draw_result_overlay(result == GAME_RESULT_WIN ? VICTORY_IMAGE : FAILED_IMAGE);

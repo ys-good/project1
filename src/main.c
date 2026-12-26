@@ -53,6 +53,7 @@ void *display_task(void *arg)
     if(pea_init() != 0)
         fprintf(stderr, "子弹素材加载失败，本局无法发射\n");
     sun_init();
+    game_result_reset();
 
     while(1)
     {
@@ -81,13 +82,13 @@ void *display_task(void *arg)
         // 僵尸和植物的耐久共用一把锁，主线程种植时会等待这一帧结束。
         zombie_changed = zombie_update(now, grass, grass_x, 9, PLANT_W);
 
-        // 僵尸前缘越过草坪左边界就先判失败；只有未失败时才让豌豆继续攻击。
-        outcome = game_result_check(grass_x[0]);
+        // 探测失败/胜利事件；首次触发后由 game_result_check 延迟 0.5 秒结算。
+        outcome = game_result_check(grass_x[0], now);
         if(outcome == GAME_RESULT_RUNNING)
         {
             pea_changed = pea_update(now, grass, grass_x, 9, PLANT_W);
-            // 最后一只僵尸被豌豆打死时，这里返回成功。
-            outcome = game_result_check(grass_x[0]);
+            // 最后一只僵尸被豌豆打死时，这里记录成功事件。
+            outcome = game_result_check(grass_x[0], now);
         }
 
         if(outcome != GAME_RESULT_RUNNING)

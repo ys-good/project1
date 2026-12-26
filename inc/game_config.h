@@ -53,7 +53,8 @@
     ((GAME_ZOMBIE_SPEED_PX_PER_SEC * GAME_ZOMBIE_MOVE_INTERVAL_MS) / 1000u)
 #define GAME_ZOMBIE_EAT_INTERVAL_MS      1000u   /* 僵尸啃食伤害的结算间隔 */
 
-/* ---------- 结算音效 ---------- */
+/* ---------- 结算 ---------- */
+#define GAME_RESULT_SETTLE_DELAY_MS      500u    /* 胜负事件触发后延迟结算的时间 */
 #define GAME_RESULT_BEEP_MS              100u    /* 每一声 "di" 的时长 */
 #define GAME_RESULT_WIN_GAP_MS           100u    /* 成功：两声之间的间隔 */
 #define GAME_RESULT_WIN_TAIL_MS          300u    /* 成功：最后一声后的静默 */
