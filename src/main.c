@@ -12,6 +12,7 @@
 // 草坪九个格子的左右边界，使用 800×480 显示屏坐标
 static const int grass_x[10] = {32, 120, 190, 280, 360, 435, 524, 594, 680, 780};
 static int grass[9] = {0};    // 0 空地，1 已种植
+static int sun_num = 100;     // 当前阳光数量
 static int func_flag = 1;     // 1 运行，0 退出
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -22,6 +23,7 @@ static void *display_task(void *arg)
     int display_flag = 0;     // 0 初始化界面，1 游戏运行
     int drawn[9] = {0};       // 记录已经画过的植物
     int state[9];
+    int last_sun = -1;        // 首次进入游戏时绘制阳光数量
 
     while(1)
     {
@@ -38,9 +40,22 @@ static void *display_task(void *arg)
                 // 只在复制共享数据时持锁，绘图期间仍可接收触摸
                 pthread_mutex_lock(&lock);
                 int running = func_flag;
+                int sun = sun_num;
+                //显示种植植物
                 for(int i = 0; i < 9; i++)
                     state[i] = grass[i];
                 pthread_mutex_unlock(&lock);
+
+                // 只限制三位数的显示范围，不改变实际阳光数量
+                if(sun < 0) sun = 0;
+                if(sun > 999) sun = 999;
+                if(sun != last_sun)
+                {
+                    // 清除旧数字，再在阳光图标下方绘制新数字
+                    display_square(20, 75, 3 * W, H, 0xE8E4A7);
+                    display_num_3(20, 75, sun, 0x000000);
+                    last_sun = sun;
+                }
 
                 for(int i = 0; i < 9; i++)
                 {
@@ -82,6 +97,7 @@ int main(void)
     // 3、等待手指抬起，判断落点并更新种植状态
     while(1)
     {
+        //植物种植
         struct event p1, p2;
         get_touch(&p1, &p2);
         if(p1.x == -1 && p1.y == -1 && p2.x == -1 && p2.y == -1)
@@ -107,6 +123,7 @@ int main(void)
             pthread_mutex_unlock(&lock);
             break;
         }
+
     }
 
     // 4、先等待显示线程结束，再关闭设备
