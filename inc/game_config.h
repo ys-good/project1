@@ -46,6 +46,7 @@
 /* ---------- 僵尸 ---------- */
 #define GAME_ZOMBIE_FIRST_SPAWN_DELAY_MS 15000u  /* 第一只僵尸出现前的准备时间 */
 #define GAME_ZOMBIE_SPAWN_INTERVAL_MS    10000u  /* 僵尸生成间隔 */
+#define GAME_ZOMBIE_ANIM_INTERVAL_MS     250u    /* 四帧动画切换间隔，四帧正好一秒 */
 #define GAME_ZOMBIE_MOVE_INTERVAL_MS     100u    /* 僵尸移动计时器周期 */
 #define GAME_ZOMBIE_SPEED_PX_PER_SEC     10u     /* 比原版 4~7 秒/格更慢，约 8.3 秒/格 */
 #define GAME_ZOMBIE_MOVE_STEP_PX \

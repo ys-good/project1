@@ -14,3 +14,5 @@
 #define PEA_SHOOTER_SUNCOST    100    // 种植消耗阳光
 #define PEA_CARD_RECHARGE_CD    7500   // 卡片冷却时间
 
+#endif
+

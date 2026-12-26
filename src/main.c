@@ -129,7 +129,7 @@ int main(void)
         goto END;
     }
 
-    // 4、轻点收集阳光，从卡片拖到草坪种植植物
+
     while(1)
     {
         struct event p1, p2;
