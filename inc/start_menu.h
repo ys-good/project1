@@ -8,10 +8,13 @@
  */
 #define START_MENU_IMAGE "start.bmp"
 #define GUIDE_MENU_IMAGE "guiding.bmp"
+#define JIANGZHUANG_IMAGE "jiangzhuang.bmp"
 
 /*
  * 显示开始界面，并等待玩家点击“开始冒险模式”（红圈区域）。
- * 点击任一黄圈区域会显示 guiding.bmp，再点击屏幕任意位置回到 start.bmp。
+ * 点击左下向日葵/阳光存钱罐区域显示 jiangzhuang.bmp，
+ * 点击其他黄圈区域显示 guiding.bmp，
+ * 两者都是再点击屏幕任意位置回到 start.bmp。
  * 点击其他区域保持开始界面不变。
  *
  * 返回值：
