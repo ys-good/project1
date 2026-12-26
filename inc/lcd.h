@@ -17,6 +17,12 @@ int lcd_init();
 void lcd_end();
 
 /*
+    lcd_get_framebuffer: 获取映射后的帧缓冲首地址
+    retval:             成功返回帧缓冲指针，初始化前返回 NULL
+*/
+int *lcd_get_framebuffer(void);
+
+/*
 	display_point:	在屏幕坐标为 (x,y) 的像素点显示颜色为 color
 	@x:				像素点在显示屏横坐标
 	@y:				像素点在显示屏纵坐标

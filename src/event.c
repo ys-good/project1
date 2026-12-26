@@ -4,12 +4,30 @@
 #include <stdlib.h>         //	abs 所依赖的 头文件
 #include <sys/types.h>	    //	open 所依赖的 头文件
 #include <sys/stat.h>
+#include <sys/select.h>
+#include <sys/time.h>
 #include <fcntl.h>
 #include <unistd.h>	        //	close 所依赖的 头文件
 #include <linux/input.h>    //  输入 所依赖的 头文件
 #include "event.h"          //	包含自定义头文件
 
 int event_fd = -1;              //  触摸屏的文件描述符
+
+/* 非阻塞触摸接口 event_poll() 的状态。 */
+static struct event poll_start = {OTH, -1, -1};
+static struct event poll_last = {OTH, -1, -1};
+static int poll_pressed;
+
+static void reset_poll_touch(void)
+{
+    poll_start.way = OTH;
+    poll_start.x = -1;
+    poll_start.y = -1;
+    poll_last.way = OTH;
+    poll_last.x = -1;
+    poll_last.y = -1;
+    poll_pressed = 0;
+}
 
 /*
     event_init:     触摸屏初始化(打开)
@@ -24,6 +42,7 @@ int event_init()
     	perror("open error");  		//	自动解析错误 
         return -1;
     }
+    reset_poll_touch();
     return 0;           //  打开成功
 }
    
@@ -34,6 +53,7 @@ void event_end()
 {
     //  关闭触摸屏文件
     close(event_fd);
+    reset_poll_touch();
 }
 
 /*
@@ -174,6 +194,127 @@ void get_touch(struct event *p1, struct event *p2)
             if(start.y == -1 && ioctl(event_fd, EVIOCGABS(ABS_Y), &axis) == 0)
             {
                 start.y = last.y = axis.value;
+            }
+        }
+    }
+}
+
+/*
+    event_poll: 非阻塞轮询触摸事件。
+    retval: 1 完成一次手指抬起事件，0 还没有完整事件，-1 读取失败。
+    @p1: 按下时的原始坐标
+    @p2: 抬起前最后上报的原始坐标
+    没有完整事件时，p1/p2 的坐标均为 -1。
+*/
+int event_poll(struct event *p1, struct event *p2)
+{
+    struct event empty = {OTH, -1, -1};
+
+    if(p1 == NULL || p2 == NULL)
+    {
+        return -1;
+    }
+
+    *p1 = empty;
+    *p2 = empty;
+
+    if(event_fd < 0 || event_fd >= FD_SETSIZE)
+    {
+        return -1;
+    }
+
+    while(1)
+    {
+        fd_set readfds;
+        struct timeval tv = {0, 0};
+        struct input_event ev;
+        ssize_t r;
+        int ready;
+
+        FD_ZERO(&readfds);
+        FD_SET(event_fd, &readfds);
+
+        ready = select(event_fd + 1, &readfds, NULL, NULL, &tv);
+        if(ready < 0)
+        {
+            if(errno == EINTR)
+            {
+                continue;
+            }
+            perror("select touch error");
+            return -1;
+        }
+        if(ready == 0)
+        {
+            return 0;
+        }
+
+        r = read(event_fd, &ev, sizeof(ev));
+        if(r < 0)
+        {
+            if(errno == EINTR)
+            {
+                continue;
+            }
+            if(errno == EAGAIN || errno == EWOULDBLOCK)
+            {
+                return 0;
+            }
+            perror("read touch error");
+            return -1;
+        }
+        if(r != sizeof(ev))
+        {
+            continue;
+        }
+
+        if(ev.type == EV_ABS && ev.code == ABS_X)
+        {
+            if(poll_start.x == -1)
+            {
+                poll_start.x = ev.value;
+            }
+            poll_last.x = ev.value;
+        }
+        else if(ev.type == EV_ABS && ev.code == ABS_Y)
+        {
+            if(poll_start.y == -1)
+            {
+                poll_start.y = ev.value;
+            }
+            poll_last.y = ev.value;
+        }
+        else if(ev.type == EV_KEY && ev.code == BTN_TOUCH)
+        {
+            if(ev.value == 0)
+            {
+                if(poll_start.x != -1 && poll_start.y != -1)
+                {
+                    *p1 = poll_start;
+                    *p2 = poll_last;
+                    reset_poll_touch();
+                    return 1;
+                }
+                reset_poll_touch();
+            }
+            else
+            {
+                poll_pressed = 1;
+            }
+        }
+        else if(ev.type == EV_SYN && ev.code == SYN_REPORT && poll_pressed)
+        {
+            struct input_absinfo axis;
+
+            if(poll_start.x == -1 &&
+               ioctl(event_fd, EVIOCGABS(ABS_X), &axis) == 0)
+            {
+                poll_start.x = poll_last.x = axis.value;
+            }
+            if(poll_start.y == -1 &&
+               ioctl(event_fd, EVIOCGABS(ABS_Y), &axis) == 0)
+            {
+                poll_start.y = poll_last.y = axis.value;
             }
         }
     }

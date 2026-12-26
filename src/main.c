@@ -1,122 +1,187 @@
-#include <pthread.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
-#include "game_config.h"
 #include "lcd.h"
 #include "event.h"
 #include "touch_convert.h"
+#include "game_timer.h"
+#include "game_config.h"
+#include "zombie.h"
 
-#define PLANT_W 80
-#define PLANT_H 80
+#define ASSET_DIR "/IOT/dy/"
+#define BACKGROUND_PATH ASSET_DIR "background1.bmp"
+#define CARD_PATH ASSET_DIR "kapian_wandou.bmp"
+#define PLANT_PATH ASSET_DIR "wandou1.bmp"
 
 // 草坪九个格子的左右边界，使用 800×480 显示屏坐标
 static const int grass_x[10] = {32, 120, 190, 280, 360, 435, 524, 594, 680, 780};
-static int grass[9] = {0};    // 0 空地，1 已种植
-static int func_flag = 1;     // 1 运行，0 退出
-static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+static int plant_w, plant_h;
+static int base_layer[GAME_SCREEN_WIDTH * GAME_SCREEN_HEIGHT];
+static int canvas[GAME_SCREEN_WIDTH * GAME_SCREEN_HEIGHT];
 
-// 显示线程独立刷新，所有 LCD 绘制都在这里完成
-static void *display_task(void *arg)
+// 读取 BMP 的实际宽高，只用于居中，不缩放图片
+static int read_plant_size(void)
 {
-    (void)arg;
-    int display_flag = 0;     // 0 初始化界面，1 游戏运行
-    int drawn[9] = {0};       // 记录已经画过的植物
-    int state[9];
+    FILE *fp = fopen(PLANT_PATH, "rb");
+    if(fp == NULL)
+        return -1;
 
-    while(1)
+    int ok = fseek(fp, 18, SEEK_SET) == 0 &&
+             fread(&plant_w, sizeof(plant_w), 1, fp) == 1 &&
+             fread(&plant_h, sizeof(plant_h), 1, fp) == 1;
+    fclose(fp);
+
+    if(!ok || plant_w <= 0 || plant_w > 800 ||
+       plant_h == 0 || plant_h < -480 || plant_h > 480)
+        return -1;
+    if(plant_h < 0)
+        plant_h = -plant_h;
+    return 0;
+}
+
+// 把刚画好的植物区域从帧缓冲同步到静态底图，后续画僵尸时不会留下拖影
+static void copy_rect_to_base(int x0, int y0, int w, int h)
+{
+    int *fb = lcd_get_framebuffer();
+    int y;
+
+    if(fb == NULL || w <= 0 || h <= 0)
+        return;
+
+    if(x0 < 0)
     {
-        switch(display_flag)
-        {
-            case 0:
-                display_bmp(0, 0, "background1.bmp");
-                display_bmp_white(85, 2, "kapian_wandou.bmp");
-                display_flag = 1;
-                continue;
-
-            case 1:
-            {
-                // 只在复制共享数据时持锁，绘图期间仍可接收触摸
-                pthread_mutex_lock(&lock);
-                int running = func_flag;
-                for(int i = 0; i < 9; i++)
-                    state[i] = grass[i];
-                pthread_mutex_unlock(&lock);
-
-                for(int i = 0; i < 9; i++)
-                {
-                    if(state[i] == 0 || drawn[i])
-                        continue;
-
-                    int x = (grass_x[i] + grass_x[i+1]) / 2;
-                    int y = (212 + 298) / 2;
-                    display_bmp_white(x - PLANT_W/2, y - PLANT_H/2, "wandou1.bmp");
-                    drawn[i] = 1;
-                }
-                // 退出前画完最后一次触摸提交的植物
-                if(!running)
-                  return NULL;
-                break;
-            }
-        }
-
-        usleep(GAME_SCREEN_REFRESH_INTERVAL_MS * 1000u);
+        w += x0;
+        x0 = 0;
     }
+    if(y0 < 0)
+    {
+        h += y0;
+        y0 = 0;
+    }
+    if(x0 + w > (int)GAME_SCREEN_WIDTH)
+        w = (int)GAME_SCREEN_WIDTH - x0;
+    if(y0 + h > (int)GAME_SCREEN_HEIGHT)
+        h = (int)GAME_SCREEN_HEIGHT - y0;
+    if(w <= 0 || h <= 0)
+        return;
+
+    for(y = 0; y < h; y++)
+    {
+        int offset = (y0 + y) * (int)GAME_SCREEN_WIDTH + x0;
+        memcpy(&base_layer[offset], &fb[offset], (size_t)w * sizeof(int));
+    }
+}
+
+// 底图 + 当前所有僵尸合成一帧，再一次性写入帧缓冲
+static void render_frame(void)
+{
+    int *fb = lcd_get_framebuffer();
+    if(fb == NULL)
+        return;
+
+    memcpy(canvas, base_layer, sizeof(canvas));
+    zombie_draw(canvas);
+    memcpy(fb, canvas, sizeof(canvas));
 }
 
 int main(void)
 {
-    // 1、初始化显示屏和触摸屏
-    if(lcd_init() == -1 || event_init() == -1)  // 任一初始化失败
-    {
-        return -1;      // 结束程序
-    }
+    int grass[9] = {0};    // 0 空地，1 已种植
+    int planted_count = 0;
+    int pending_render = 0;
+    GameTimer refresh_timer;
 
-    // 2、创建显示线程，主线程继续处理触摸
-    pthread_t t1;
-    if(pthread_create(&t1, NULL, display_task, NULL) != 0)
+    // 1、初始化显示屏、触摸屏和僵尸三帧素材
+    if(lcd_init() == -1)
+        return -1;
+    if(event_init() == -1)
     {
-        fprintf(stderr, "显示线程创建失败\n");
+        lcd_end();
+        return -1;
+    }
+    if(zombie_init() == -1)
+    {
+        fprintf(stderr, "僵尸素材加载失败\n");
         goto END;
     }
 
-    // 3、等待手指抬起，判断落点并更新种植状态
+    // 2、显示草坪背景和阳光右侧的卡片
+    if(read_plant_size() == -1)
+    {
+        fprintf(stderr, "无法读取 %s 的尺寸\n", PLANT_PATH);
+        goto END;
+    }
+    display_bmp(0, 0, BACKGROUND_PATH);
+    display_bmp_white(85, 2, CARD_PATH);
+
+    int *fb = lcd_get_framebuffer();
+    if(fb == NULL)
+        goto END;
+    memcpy(base_layer, fb, sizeof(base_layer));
+
+    // 3、主循环：触摸、僵尸生成/移动/换帧和刷新都靠计时器推进
+    uint64_t now = get_time_ms();
+    timer_start(&refresh_timer, now, GAME_SCREEN_REFRESH_INTERVAL_MS);
+
     while(1)
     {
         struct event p1, p2;
-        get_touch(&p1, &p2);
-        if(p1.x == -1 && p1.y == -1 && p2.x == -1 && p2.y == -1)
+        int touch;
+
+        now = get_time_ms();
+        touch = event_poll(&p1, &p2);
+        if(touch < 0)
             break;
 
-        p1 = touch_convert(p1);
-        p2 = touch_convert(p2);
-
-        // 必须从卡片内按下，在草坪内抬起
-        if(p1.x < 85 || p1.x >= 148 || p1.y < 2 || p1.y >= 97)
-            continue;
-        if(p2.x < grass_x[0] || p2.x >= grass_x[9] || p2.y < 212 || p2.y >= 298)
-            continue;
-
-        for(int i = 0; i < 9; i++)
+        // 维持原来的操作：从卡片按下，拖到草坪格子后抬起
+        if(touch > 0)
         {
-            if(p2.x >= grass_x[i+1])
-                continue;
+            p1 = touch_convert(p1);
+            p2 = touch_convert(p2);
 
-            pthread_mutex_lock(&lock);
-            if(grass[i] == 0)
-                grass[i] = 1;
-            pthread_mutex_unlock(&lock);
-            break;
+            if(p1.x >= 85 && p1.x < 148 && p1.y >= 2 && p1.y < 97 &&
+               p2.x >= grass_x[0] && p2.x < grass_x[9] &&
+               p2.y >= 212 && p2.y < 298)
+            {
+                for(int i = 0; i < 9; i++)
+                {
+                    if(p2.x >= grass_x[i+1])
+                        continue;
+                    if(grass[i])
+                        break;
+
+                    int x = (grass_x[i] + grass_x[i+1]) / 2;
+                    int y = (212 + 298) / 2;
+
+                    // 先把屏幕恢复为不带僵尸的底图，再画植物并同步进底图
+                    memcpy(fb, base_layer, sizeof(base_layer));
+                    display_bmp_white(x - plant_w/2, y - plant_h/2, PLANT_PATH);
+                    copy_rect_to_base(x - plant_w/2, y - plant_h/2,
+                                      plant_w, plant_h);
+                    grass[i] = 1;
+                    if(planted_count == 0)
+                        zombie_begin(now);
+                    planted_count++;
+                    render_frame();
+                    pending_render = 0;
+                    break;
+                }
+            }
         }
+
+        if(zombie_update(now))
+            pending_render = 1;
+
+        if(timer_repeat(&refresh_timer, now) && pending_render)
+        {
+            render_frame();
+            pending_render = 0;
+        }
+
+        usleep(GAME_LOOP_SLEEP_US);
     }
 
-    // 4、先等待显示线程结束，再关闭设备
-    pthread_mutex_lock(&lock);
-    func_flag = 0;
-    pthread_mutex_unlock(&lock);
-    pthread_join(t1, NULL);
-
 END:
-    pthread_mutex_destroy(&lock);
     lcd_end();
     event_end();
     return -1;

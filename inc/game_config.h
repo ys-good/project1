@@ -18,6 +18,11 @@
 #define GAME_LOOP_SLEEP_US               10000u  /* 每轮主循环休眠，降低 CPU 占用 */
 #define GAME_SCREEN_REFRESH_INTERVAL_MS  30u     /* 画面刷新间隔，约 33 帧/秒 */
 
+/* ---------- 屏幕与草坪 ---------- */
+#define GAME_SCREEN_WIDTH                800u    /* 显示屏宽度 */
+#define GAME_SCREEN_HEIGHT               480u    /* 显示屏高度 */
+#define GAME_LAWN_BOTTOM_Y               298u    /* 草坪下边界，僵尸脚底对齐这里 */
+
 /* ---------- 关卡 ---------- */
 #define GAME_ZOMBIE_TOTAL_COUNT          5u      /* 原版 1-1 共 5 只普通僵尸 */
 
@@ -43,8 +48,10 @@
     ((GAME_BULLET_SPEED_PX_PER_SEC * GAME_BULLET_MOVE_INTERVAL_MS) / 1000u)
 
 /* ---------- 僵尸 ---------- */
-#define GAME_ZOMBIE_FIRST_SPAWN_DELAY_MS 15000u  /* 第一只僵尸出现前的准备时间 */
-#define GAME_ZOMBIE_SPAWN_INTERVAL_MS    10000u  /* 僵尸生成间隔 */
+#define GAME_ZOMBIE_FIRST_SPAWN_DELAY_MS 10000u  /* 第一株豌豆种下后，首只僵尸的延迟 */
+#define GAME_ZOMBIE_SPAWN_INTERVAL_MS    4000u   /* 后续僵尸生成的基础间隔 */
+#define GAME_ZOMBIE_SPAWN_JITTER_MS      1000u   /* 间隔额外加 0~1000ms 随机抖动 */
+#define GAME_ZOMBIE_ANIM_INTERVAL_MS     200u    /* 三帧伪动画每帧切换间隔 */
 #define GAME_ZOMBIE_MOVE_INTERVAL_MS     100u    /* 僵尸移动计时器周期 */
 #define GAME_ZOMBIE_SPEED_PX_PER_SEC     10u     /* 比原版 4~7 秒/格更慢，约 8.3 秒/格 */
 #define GAME_ZOMBIE_MOVE_STEP_PX \
